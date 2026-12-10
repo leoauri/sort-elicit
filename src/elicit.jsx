@@ -1,0 +1,171 @@
+import { useMemo, useState } from 'preact/hooks'
+import { bbox, polyArea, polyPath } from './geometry.js'
+import { penFill, penSolid, penStroke } from './colors.js'
+
+export function ElicitStage({ state, update, tree, play, playAll, playing, log, onBack, onFinish }) {
+  const total = state.pairs.length
+  const open = state.queue.length
+  const key = state.queue[0]
+
+  if (!key) {
+    return (
+      <div class="elicit">
+        <div class="message">
+          <h2>All {total} pairs are described</h2>
+          <p>You can still go back and change your groups. Pairs affected by a change will come back for review.</p>
+          <div class="row">
+            <button onClick={onBack}>← Back to grouping</button>
+            <button class="primary" onClick={onFinish}>Finish</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const skip = () => {
+    if (open === 1) return
+    update((s) => {
+      const queue = [...s.queue.slice(1), s.queue[0]]
+      return { queue, current: queue[0] }
+    })
+    log('skip', { pair: key })
+  }
+
+  const save = (sides, noDiff) => {
+    update((s) => {
+      const old = s.answers[key]
+      const entry = {
+        sides,
+        noDiff,
+        at: Date.now(),
+        history: old ? [...(old.history ?? []), { ...old, history: undefined }] : [],
+      }
+      const queue = s.queue.filter((k) => k !== key)
+      return { answers: { ...s.answers, [key]: entry }, queue, current: queue[0] ?? null }
+    })
+    log('describe', { pair: key, review: !!state.answers[key], noDiff, sides: sides.map(({ pen, text }) => ({ pen, text })) })
+  }
+
+  return (
+    <div class="elicit">
+      <div class="progress">
+        <div class="bar"><div style={{ width: `${(100 * (total - open)) / total}%` }} /></div>
+        <span>{total - open} of {total} pairs described</span>
+        <button onClick={onBack}>← Back to grouping</button>
+      </div>
+      <Pair key={key} pairKey={key} {...{ state, tree, play, playAll, playing, save, skip, canSkip: open > 1 }} />
+    </div>
+  )
+}
+
+function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, canSkip }) {
+  const [a, b] = pairKey.split('|')
+  const [L, R] = state.pairMeta[pairKey].flip ? [b, a] : [a, b]
+  const G = tree.groups
+  const prev = state.answers[pairKey]
+  const prevText = (p) => prev?.sides.find((s) => s.pen === p)?.text ?? ''
+  const [texts, setTexts] = useState({ [L]: prevText(L), [R]: prevText(R) })
+  const [noDiff, setNoDiff] = useState(prev?.noDiff ?? false)
+  const changed = (p) => {
+    const old = prev?.sides.find((s) => s.pen === p)
+    return old && old.members.join() !== G[p].members.join()
+  }
+  const ready = noDiff || (texts[L].trim() && texts[R].trim())
+  const context = G[L].rest || G[R].rest
+    ? 'A sub-group compared with the other sounds in its group (those not in any sub-group).'
+    : G[L].parent
+      ? 'Two sub-groups inside the same larger group.'
+      : 'Two of your top-level groups.'
+
+  const submit = () =>
+    ready && save([L, R].map((p) => ({ pen: p, members: G[p].members, text: noDiff ? '' : texts[p].trim() })), noDiff)
+
+  return (
+    <div class="pair">
+      {prev && (
+        <p class="review">
+          You described these groups before, but since then you changed {changed(L) && changed(R) ? 'both groups' : 'one of them'}.
+          Check that your descriptions still fit, edit them if needed, then confirm.
+        </p>
+      )}
+      <div class="context">
+        <MiniMap state={state} tree={tree} focus={[L, R]} />
+        <p>{context}</p>
+      </div>
+      <div class="sides">
+        {[L, R].map((p, i) => (
+          <section key={p} class={G[p].rest ? 'rest' : ''}
+            style={{ '--c': penStroke(state.pens[G[p].pen].hue), '--bg': penSolid(state.pens[G[p].pen].hue) }}>
+            <header>
+              <span class="swatch" />
+              <h3>{i === 0 ? 'Left' : 'Right'}{G[p].rest ? ': the other sounds in this group' : ' group'}</h3>
+              <span class="count">{G[p].members.length} sound{G[p].members.length > 1 ? 's' : ''}</span>
+              {changed(p) && <span class="badge">changed</span>}
+              <button onClick={() => playAll(G[p].members, p)}>▶ Play all</button>
+            </header>
+            <div class="members">
+              {G[p].members.map((id, n) => (
+                <button key={id} class={playing === id ? 'playing' : ''} onClick={() => play(id)} title="Play">
+                  {n + 1}
+                </button>
+              ))}
+            </div>
+            <label>
+              Compared with the {i === 0 ? 'right' : 'left'} group, this group is more…
+              <textarea
+                rows={4}
+                disabled={noDiff}
+                value={texts[p]}
+                placeholder="one or more words"
+                onInput={(e) => setTexts({ ...texts, [p]: e.currentTarget.value })}
+                onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && submit()}
+              />
+            </label>
+          </section>
+        ))}
+      </div>
+      <div class="actions">
+        <label class="nodiff">
+          <input type="checkbox" checked={noDiff} onChange={(e) => setNoDiff(e.currentTarget.checked)} />
+          I can’t put the difference between these two groups into words
+        </label>
+        <span class="spacer" />
+        <button onClick={skip} disabled={!canSkip} title={canSkip ? 'This pair will come back later' : 'This is the last pair left'}>
+          Skip for now
+        </button>
+        <button class="primary" disabled={!ready} onClick={submit}>
+          {prev ? 'Confirm' : 'Save'} &amp; next →
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function MiniMap({ state, tree, focus }) {
+  const pens = useMemo(
+    () => Object.keys(state.pens).filter(tree.live).sort((a, b) => polyArea(state.pens[b].points) - polyArea(state.pens[a].points)),
+    [state.pens, tree],
+  )
+  const b = bbox([...Object.values(state.dots).map((d) => [d.x, d.y]), ...pens.flatMap((p) => state.pens[p].points)])
+  const pad = Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.04 + 10
+  const s = Math.max(b.x1 - b.x0, b.y1 - b.y0) / 300
+  const inFocus = new Set(focus.flatMap((g) => tree.groups[g].members))
+  const focusPens = focus.map((g) => tree.groups[g].pen)
+  const restPens = focus.filter((g) => tree.groups[g].rest).map((g) => tree.groups[g].pen)
+  return (
+    <svg class="minimap" viewBox={`${b.x0 - pad} ${b.y0 - pad} ${b.x1 - b.x0 + 2 * pad} ${b.y1 - b.y0 + 2 * pad}`}>
+      {pens.map((p) => {
+        const on = focusPens.includes(p)
+        const h = state.pens[p].hue
+        return (
+          <path key={p} d={polyPath(state.pens[p].points)} fill={on ? penFill(h) : 'none'}
+            stroke={on ? penStroke(h) : '#c8c8c8'} stroke-width={(on ? 2.5 : 1) * s}
+            stroke-dasharray={restPens.includes(p) ? `${6 * s} ${4 * s}` : undefined} />
+        )
+      })}
+      {Object.entries(state.dots).map(([id, d]) => (
+        <circle key={id} cx={d.x} cy={d.y} r={(inFocus.has(id) ? 3.5 : 2.5) * s} fill={inFocus.has(id) ? '#333' : '#bbb'} />
+      ))}
+    </svg>
+  )
+}
