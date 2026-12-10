@@ -31,12 +31,11 @@ export function ElicitStage({ state, update, tree, play, playAll, playing, log, 
     log('skip', { pair: key })
   }
 
-  const save = (sides, noDiff) => {
+  const save = (sides) => {
     update((s) => {
       const old = s.answers[key]
       const entry = {
         sides,
-        noDiff,
         at: Date.now(),
         history: old ? [...(old.history ?? []), { ...old, history: undefined }] : [],
       }
@@ -44,7 +43,7 @@ export function ElicitStage({ state, update, tree, play, playAll, playing, log, 
       const { [key]: _, ...drafts } = s.drafts ?? {}
       return { answers: { ...s.answers, [key]: entry }, queue, current: queue[0] ?? null, drafts }
     })
-    log('describe', { pair: key, review: !!state.answers[key], noDiff, sides: sides.map(({ pen, text }) => ({ pen, text })) })
+    log('describe', { pair: key, review: !!state.answers[key], sides: sides.map(({ pen, text }) => ({ pen, text })) })
   }
 
   // Unsaved text is kept in the session state, so it survives going back to
@@ -71,14 +70,12 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
   const prevText = (p) => prev?.sides.find((s) => s.pen === p)?.text ?? ''
   const draft = state.drafts?.[pairKey]
   const [texts, setTextsLocal] = useState({ [L]: draft?.texts[L] ?? prevText(L), [R]: draft?.texts[R] ?? prevText(R) })
-  const [noDiff, setNoDiffLocal] = useState(draft?.noDiff ?? prev?.noDiff ?? false)
-  const setTexts = (t) => { setTextsLocal(t); setDraft({ texts: t, noDiff }) }
-  const setNoDiff = (n) => { setNoDiffLocal(n); setDraft({ texts, noDiff: n }) }
+  const setTexts = (t) => { setTextsLocal(t); setDraft({ texts: t }) }
   const changed = (p) => {
     const old = prev?.sides.find((s) => s.pen === p)
     return old && old.members.join() !== G[p].members.join()
   }
-  const ready = noDiff || (texts[L].trim() && texts[R].trim())
+  const ready = texts[L].trim() && texts[R].trim()
   const context = G[L].rest || G[R].rest
     ? 'A sub-group compared with the other sounds in its group (those not in any sub-group).'
     : G[L].parent
@@ -86,7 +83,7 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
       : 'Two of your top-level groups.'
 
   const submit = () =>
-    ready && save([L, R].map((p) => ({ pen: p, members: G[p].members, text: noDiff ? '' : texts[p].trim() })), noDiff)
+    ready && save([L, R].map((p) => ({ pen: p, members: G[p].members, text: texts[p].trim() })))
 
   return (
     <div class="pair">
@@ -122,7 +119,6 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
               Compared with the {i === 0 ? 'right' : 'left'} group, this group is more…
               <textarea
                 rows={4}
-                disabled={noDiff}
                 value={texts[p]}
                 placeholder="one or more words"
                 onInput={(e) => setTexts({ ...texts, [p]: e.currentTarget.value })}
@@ -133,10 +129,6 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
         ))}
       </div>
       <div class="actions">
-        <label class="nodiff">
-          <input type="checkbox" checked={noDiff} onChange={(e) => setNoDiff(e.currentTarget.checked)} />
-          I can’t put the difference between these two groups into words
-        </label>
         <span class="spacer" />
         <button onClick={skip} disabled={!canSkip} title={canSkip ? 'This pair will come back later' : 'This is the last pair left'}>
           Skip for now

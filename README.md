@@ -31,8 +31,7 @@ ignored.
 **Elicitation.** Only sibling groups are compared: the top-level groups with each other, and the sub-groups of each group
 with each other. When a group holds sounds next to its sub-groups, those sounds form an implicit group, `<group>/rest`
 ("the other sounds in this group"), which is compared with the sub-groups as their sibling. Pair order and left/right placement are randomised. Each side gets "this group is more…"; a pair is done
-when both sides are filled, or when the participant ticks "can't put the difference into words". Skipped pairs go to the
-back of the queue.
+when both sides are filled. Skipped pairs go to the back of the queue.
 
 **Going back.** Groups are identified by their outline. On return, pairs whose groups kept the same sounds stay done;
 pairs where either group changed come back first, pre-filled, and need confirming; new pairs join the end of the queue.

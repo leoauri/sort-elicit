@@ -165,7 +165,6 @@ export function summarize(state, tree) {
     return {
       key,
       done: !!ans && answerMatches(ans, tree),
-      noDifference: ans?.noDiff ?? false,
       sides: ans?.sides.map((s) => ({ group: s.pen, members: s.members, more: s.text })) ?? null,
     }
   })
