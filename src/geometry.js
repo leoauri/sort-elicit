@@ -70,3 +70,55 @@ export function segmentHits(p, q, r) {
   }
   return t0 < t1
 }
+
+// Signed distance from a point to the outline of the rectangle drawn with
+// corners rounded to radius `rad` (negative inside), and the outward normal
+// there.
+export function roundedSdf(x, y, r, rad) {
+  const hw = (r.x1 - r.x0) / 2, hh = (r.y1 - r.y0) / 2
+  rad = Math.max(0, Math.min(rad, hw, hh))
+  const dx = x - (r.x0 + hw), dy = y - (r.y0 + hh)
+  const sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1
+  const qx = Math.abs(dx) - (hw - rad), qy = Math.abs(dy) - (hh - rad)
+  if (qx > 0 && qy > 0) {
+    const l = Math.hypot(qx, qy)
+    return { d: l - rad, nx: (sx * qx) / l, ny: (sy * qy) / l }
+  }
+  return qx > qy ? { d: qx - rad, nx: sx, ny: 0 } : { d: qy - rad, nx: 0, ny: sy }
+}
+
+// Distance from a point to that outline (inside or outside).
+export const roundedEdgeDist = (x, y, r, rad) => Math.abs(roundedSdf(x, y, r, rad).d)
+
+// The nearest point to (x, y) that a disc of radius `rd` can sit on without
+// crossing any outline: inside the rounded rectangles in `inside` and outside
+// those in `outside` (each {r, rad}). Inside a rectangle too small for the
+// disc, it is centred.
+export function clearOf(x, y, rd, inside, outside, iter = 4) {
+  for (let i = 0; i < iter; i++) {
+    let moved = false
+    for (const { r, rad } of inside) {
+      const ix = Math.min(rd, (r.x1 - r.x0) / 2), iy = Math.min(rd, (r.y1 - r.y0) / 2)
+      const inner = { x0: r.x0 + ix, y0: r.y0 + iy, x1: r.x1 - ix, y1: r.y1 - iy }
+      let nx = Math.min(inner.x1, Math.max(inner.x0, x)), ny = Math.min(inner.y1, Math.max(inner.y0, y))
+      const s = roundedSdf(nx, ny, inner, rad - Math.min(ix, iy))
+      if (s.d > 0) { nx -= s.nx * s.d; ny -= s.ny * s.d }
+      if (nx !== x || ny !== y) { x = nx; y = ny; moved = true }
+    }
+    for (const { r, rad } of outside) {
+      const s = roundedSdf(x, y, r, rad)
+      if (s.d < rd) { x += s.nx * (rd - s.d); y += s.ny * (rd - s.d); moved = true }
+    }
+    if (!moved) break
+  }
+  return { x, y }
+}
+
+// The largest corner radius that keeps a point inside the rectangle at least
+// `c` inside its rounded outline (or as far in as it is now from the edges).
+export function cornerFit(x, y, r, c) {
+  if (!inRect(x, y, r)) return Infinity
+  const a = Math.min(x - r.x0, r.x1 - x), b = Math.min(y - r.y0, r.y1 - y)
+  c = Math.min(c, a, b)
+  return a + b - c + Math.sqrt(2 * (a - c) * (b - c))
+}

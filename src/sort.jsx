@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { bbox, corners, edgeDist, grow, moveRect, rectArea, rectOf, segmentHits } from './geometry.js'
+import { bbox, cornerFit, corners, edgeDist, inRect, roundedEdgeDist, clearOf, grow, moveRect, rectArea, rectOf, segmentHits } from './geometry.js'
 import { computeTree, sortIssues } from './model.js'
 import { homeOf, nearestSpot, settle } from './push.js'
 import { place } from './layout.js'
@@ -13,6 +13,11 @@ const SEP = 18 // px kept between a pushed sound and other sounds, where there i
 const STEP = 6 // px: a dragged or drawn group moves in steps this small, so it sweeps sounds along
 const RETURN_RATE = 8 // per second: how quickly a pushed sound heads back to its spot
 const RETURN_MIN = 150 // px/s: the slowest it heads back, so it arrives
+const CORNER = 8 // px: how rounded a group's corners are
+const DOT_ROOM = 12 // px from an outline a sound needs to be drawn at full size
+const DOT_MIN = 0.3 // smallest a sound is drawn, as a fraction of full size
+const LABEL_ROOM = 34 // px from an outline a sound needs to show its label
+const TAB_ROOM = { grip: 54, del: 70, shrink: 94 } // px of outline width each tab button needs
 const clampK = (k) => Math.min(40, Math.max(0.05, k))
 
 function zoomAt(v, sx, sy, f) {
@@ -475,6 +480,25 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
   const hlPens = new Set(hl?.pens ?? [])
   const played = new Set(state.played)
   const k = view.k
+  // Sounds have a fixed size on screen, so when zoomed out they shrink to
+  // stay clear of the outlines around them (labels go first).
+  // Corners are rounded, but less so where a sound sits close to one, so it
+  // is never drawn outside the curve.
+  const penRadius = useMemo(() => Object.fromEntries(Object.entries(state.pens).map(([id, r]) => [id,
+    Math.min(CORNER / k, ...soundIds.map((d) => cornerFit(state.dots[d].x, state.dots[d].y, r, (DOT_ROOM * DOT_MIN) / k)))])),
+  [soundIds, state.dots, state.pens, k])
+  const dotSize = useMemo(() => Object.fromEntries(soundIds.map((id) => {
+    const { x, y } = state.dots[id]
+    const room = Math.min(Infinity, ...Object.entries(state.pens).map(([q, r]) => roundedEdgeDist(x, y, r, penRadius[q]))) * k
+    const s = Math.max(DOT_MIN, Math.min(1, room / DOT_ROOM))
+    // Drawn this size, the dot (outline included, and the group's own
+    // outline) may still overhang; draw it moved in just far enough.
+    const rd = ((9 + 1.5) * s + 1) / k
+    const inside = [], outside = []
+    for (const [q, r] of Object.entries(state.pens)) (inRect(x, y, r) ? inside : outside).push({ r, rad: penRadius[q] })
+    const at = room * k < (9 + 1.5) * s + 1 ? clearOf(x, y, rd, inside, outside) : { x, y }
+    return [id, { s, label: room >= LABEL_ROOM, ...at }]
+  })), [soundIds, state.dots, state.pens, penRadius, k])
 
   return (
     <div class="sort">
@@ -490,7 +514,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
         <g transform={`translate(${view.x},${view.y}) scale(${k})`}>
           {pensBySize.map((id) => {
             const p = state.pens[id]
-            const box = { x: p.x0, y: p.y0, width: p.x1 - p.x0, height: p.y1 - p.y0, rx: 8 / k }
+            const box = { x: p.x0, y: p.y0, width: p.x1 - p.x0, height: p.y1 - p.y0, rx: penRadius[id] }
             const empty = !tree.live(id)
             return (
               <g key={id} class={`pen ${hlPens.has(id) ? 'hl' : ''}`}>
@@ -505,32 +529,34 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
               rx={8 / k} stroke-width={2 / k} stroke-dasharray={`${5 / k} ${4 / k}`} />
           )}
           {soundIds.map((id) => {
-            const { x, y } = state.dots[id]
+            const sz = dotSize[id]
+            const { x, y } = sz
             return (
-              <g key={id} transform={`translate(${x},${y}) scale(${1 / k})`}
+              <g key={id} transform={`translate(${x},${y}) scale(${sz.s / k})`}
                 class={`dot ${played.has(id) ? 'played' : ''} ${playing === id ? 'playing' : ''} ${hlDots.has(id) ? 'hl' : ''}`}
                 onPointerDown={onDotDown(id)}>
                 <circle r={14} class="hit" />
                 <circle r={playing === id ? 9 : 7} class="mark" />
-                {names[id] && <text y={22}>{names[id]}</text>}
+                {names[id] && sz.label && <text y={22}>{names[id]}</text>}
               </g>
             )
           })}
           {pensBySize.map((id) => {
             const p = state.pens[id]
+            const w = (p.x1 - p.x0) * k // buttons that would stick out past the outline are hidden
             return (
               <g key={id} class="tab" transform={`translate(${p.x0 + 36 / k},${p.y0}) scale(${1 / k})`}>
-                <g onPointerDown={onPenDown(id)} class="grip">
+                {w >= TAB_ROOM.grip && <g onPointerDown={onPenDown(id)} class="grip">
                   <rect x={-26} y={-11} width={34} height={22} rx={11} fill={penStroke(p.hue)} />
                   <path d="M-17,-4h12M-17,0h12M-17,4h12" stroke="white" stroke-width={1.5} />
                   <title>Drag to move this group</title>
-                </g>
-                <g class="del" onPointerDown={(e) => { e.stopPropagation(); deletePen(id) }}>
+                </g>}
+                {w >= TAB_ROOM.del && <g class="del" onPointerDown={(e) => { e.stopPropagation(); deletePen(id) }}>
                   <circle cx={14} r={10} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
                   <path d="M10,-4l8,8M18,-4l-8,8" stroke={penStroke(p.hue)} stroke-width={1.8} />
                   <title>Remove this outline (the sounds stay where they are)</title>
-                </g>
-                {(tree.direct[id]?.length > 0 || Object.keys(state.pens).some((q) => tree.parent[q] === id)) && (
+                </g>}
+                {w >= TAB_ROOM.shrink && (tree.direct[id]?.length > 0 || Object.keys(state.pens).some((q) => tree.parent[q] === id)) && (
                   <g class="shrink" onPointerDown={(e) => { e.stopPropagation(); shrinkPen(id) }}>
                     <circle cx={38} r={10} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
                     <path d="M32,-6l4,4m0,-3v3h-3M44,-6l-4,4m0,-3v3h3M32,6l4,-4m0,3v-3h-3M44,6l-4,-4m0,3v-3h3"
