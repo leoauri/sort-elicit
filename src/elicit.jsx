@@ -1,11 +1,14 @@
-import { useMemo, useState } from 'preact/hooks'
+import { useEffect, useMemo, useState } from 'preact/hooks'
 import { bbox, corners, rectArea } from './geometry.js'
 import { penFill, penSolid, penStroke } from './colors.js'
 
-export function ElicitStage({ state, update, tree, play, playAll, playing, log, onBack, onFinish }) {
+export function ElicitStage({ state, update, tree, play, playAll, stop, playing, log, onBack, onFinish }) {
   const total = state.pairs.length
   const open = state.queue.length
   const key = state.queue[0]
+
+  // A new pair on screen (after save or skip) silences the previous one.
+  useEffect(() => stop, [key])
 
   if (!key) {
     return (

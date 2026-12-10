@@ -4,7 +4,7 @@ export function createPlayer(onChange) {
   let ctx = null
   const raw = new Map() // id -> Promise<ArrayBuffer>
   const decoded = new Map() // id -> Promise<AudioBuffer>
-  let source = null
+  const sources = new Set() // every source started and not yet ended
   let token = 0
 
   const fetchRaw = (id) => {
@@ -22,16 +22,17 @@ export function createPlayer(onChange) {
 
   function stop() {
     token++
-    if (source) {
-      try { source.stop() } catch {}
-      source = null
+    for (const src of sources) {
+      try { src.stop() } catch {}
     }
+    sources.clear()
     onChange(null)
   }
 
   async function playOne(id, t) {
     ctx ??= new AudioContext()
-    if (ctx.state === 'suspended') await ctx.resume()
+    if (ctx.state !== 'running') await ctx.resume()
+    if (t !== token) return false
     const buf = await decode(id)
     if (t !== token) return false
     return new Promise((resolve) => {
@@ -39,10 +40,10 @@ export function createPlayer(onChange) {
       src.buffer = buf
       src.connect(ctx.destination)
       src.onended = () => {
-        if (source === src) source = null
+        sources.delete(src)
         resolve(t === token)
       }
-      source = src
+      sources.add(src)
       onChange(id)
       src.start()
     })

@@ -116,6 +116,8 @@ function Session({ pid }) {
     return () => clearTimeout(h)
   }, [state])
 
+  useEffect(() => () => player.stop(), [])
+
   useEffect(() => {
     const flush = () => save(true)
     window.addEventListener('pagehide', flush)
@@ -142,6 +144,7 @@ function Session({ pid }) {
   if (!state) return <div class="message">Loading…</div>
 
   const toElicit = () => {
+    player.stop()
     const sync = syncElicitation(state, tree)
     update(() => ({ ...sync, stage: 'elicit' }))
     log('stage', { to: 'elicit', pairs: sync.pairs.length, open: sync.queue.length })
@@ -157,7 +160,7 @@ function Session({ pid }) {
     log('stage', { to: 'done' })
   }
 
-  const common = { state, update, tree, sounds, play, playAll, playing, log }
+  const common = { state, update, tree, sounds, play, playAll, stop: player.stop, playing, log }
 
   return (
     <div class="shell">
