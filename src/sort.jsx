@@ -437,6 +437,33 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     log('delete-group', { group: id })
   }
 
+  // The rectangle pen `id` would have if shrunk round its own sounds and
+  // sub-groups, with room for dots and labels; null if it holds nothing. It
+  // never grows past the current outline, so nothing new can fall inside.
+  function fitted(id) {
+    const s = stateRef.current
+    const t = computeTree(s.dots, s.pens)
+    const kids = Object.keys(s.pens).filter((q) => t.parent[q] === id)
+    const dots = t.direct[id]
+    if (!dots.length && !kids.length) return null
+    const p = PAD / k, label = dots.some((d) => names[d]) ? 14 / k : 0
+    const parts = [
+      ...kids.map((q) => grow(s.pens[q], p)),
+      ...dots.map((d) => ({ x0: s.dots[d].x - p, y0: s.dots[d].y - p, x1: s.dots[d].x + p, y1: s.dots[d].y + p + label })),
+    ]
+    const b = bbox(parts.flatMap(corners))
+    const r = s.pens[id]
+    return { x0: Math.max(r.x0, b.x0), y0: Math.max(r.y0, b.y0), x1: Math.min(r.x1, b.x1), y1: Math.min(r.y1, b.y1) }
+  }
+
+  function shrinkPen(id) {
+    const r = fitted(id)
+    const from = stateRef.current.pens[id]
+    if (!r || ['x0', 'y0', 'x1', 'y1'].every((c) => Math.abs(r[c] - from[c]) < 1e-6)) return
+    update((s) => ({ pens: { ...s.pens, [id]: { ...s.pens[id], ...r } } }))
+    log('shrink-group', { group: id, from: { x0: from.x0, y0: from.y0, x1: from.x1, y1: from.y1 }, to: r })
+  }
+
   const soundIds = useMemo(() => sounds.map((s) => s.id), [sounds])
   const issues = useMemo(() => sortIssues(tree, soundIds, state.played), [tree, soundIds, state.played])
   const pensBySize = useMemo(
@@ -503,6 +530,14 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
                   <path d="M10,-4l8,8M18,-4l-8,8" stroke={penStroke(p.hue)} stroke-width={1.8} />
                   <title>Remove this outline (the sounds stay where they are)</title>
                 </g>
+                {(tree.direct[id]?.length > 0 || Object.keys(state.pens).some((q) => tree.parent[q] === id)) && (
+                  <g class="shrink" onPointerDown={(e) => { e.stopPropagation(); shrinkPen(id) }}>
+                    <circle cx={38} r={10} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
+                    <path d="M32,-6l4,4m0,-3v3h-3M44,-6l-4,4m0,-3v3h3M32,6l4,-4m0,3v-3h-3M44,6l-4,-4m0,3v-3h3"
+                      fill="none" stroke={penStroke(p.hue)} stroke-width={1.4} stroke-linecap="round" stroke-linejoin="round" />
+                    <title>Shrink this outline to fit what it holds</title>
+                  </g>
+                )}
               </g>
             )
           })}

@@ -53,8 +53,8 @@ button.primary { background: #2a2a2a; color: white; border-color: #2a2a2a; }
 .dot.hl .mark { stroke: #d33; stroke-width: 3; }
 .dot text { font-size: 11px; fill: #555; text-anchor: middle; pointer-events: none; }
 .tab .grip { cursor: grab; }
-.tab .del { cursor: pointer; opacity: 0.55; }
-.tab .del:hover { opacity: 1; }
+.tab .del, .tab .shrink { cursor: pointer; opacity: 0.55; }
+.tab .del:hover, .tab .shrink:hover { opacity: 1; }
 
 .help {
   position: absolute; top: 10px; left: 12px; right: 12px; pointer-events: none;
