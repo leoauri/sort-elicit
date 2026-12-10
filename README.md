@@ -9,7 +9,9 @@ node server.js /path/to/audio --out /path/to/results   # add --labels to show fi
 # participants open http://localhost:8080/?p=<participant-id>
 ```
 
-Development: `node server.js /path/to/audio` in one terminal, `npm run dev` in another (Vite proxies `/api` and `/audio` to :8080).
+Development: `npm run dev` starts the backend (audio from `val/audio`, results to `val/results`, restarted when
+`server.js` changes) and Vite, which proxies `/api` and `/audio` to it; open http://localhost:5173/?p=test. Ctrl-C stops
+both. Override with `npm run dev -- /path/to/audio --out /path/to/results --labels --port 8081`.
 
 ## Rules the interface enforces
 
