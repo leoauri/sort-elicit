@@ -41,10 +41,15 @@ export function ElicitStage({ state, update, tree, play, playAll, playing, log, 
         history: old ? [...(old.history ?? []), { ...old, history: undefined }] : [],
       }
       const queue = s.queue.filter((k) => k !== key)
-      return { answers: { ...s.answers, [key]: entry }, queue, current: queue[0] ?? null }
+      const { [key]: _, ...drafts } = s.drafts ?? {}
+      return { answers: { ...s.answers, [key]: entry }, queue, current: queue[0] ?? null, drafts }
     })
     log('describe', { pair: key, review: !!state.answers[key], noDiff, sides: sides.map(({ pen, text }) => ({ pen, text })) })
   }
+
+  // Unsaved text is kept in the session state, so it survives going back to
+  // grouping, skipping, and reloading.
+  const setDraft = (draft) => update((s) => ({ drafts: { ...s.drafts, [key]: draft } }))
 
   return (
     <div class="elicit">
@@ -53,19 +58,22 @@ export function ElicitStage({ state, update, tree, play, playAll, playing, log, 
         <span>{total - open} of {total} pairs described</span>
         <button onClick={onBack}>← Back to grouping</button>
       </div>
-      <Pair key={key} pairKey={key} {...{ state, tree, play, playAll, playing, save, skip, canSkip: open > 1 }} />
+      <Pair key={key} pairKey={key} {...{ state, tree, play, playAll, playing, save, skip, setDraft, canSkip: open > 1 }} />
     </div>
   )
 }
 
-function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, canSkip }) {
+function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDraft, canSkip }) {
   const [a, b] = pairKey.split('|')
   const [L, R] = state.pairMeta[pairKey].flip ? [b, a] : [a, b]
   const G = tree.groups
   const prev = state.answers[pairKey]
   const prevText = (p) => prev?.sides.find((s) => s.pen === p)?.text ?? ''
-  const [texts, setTexts] = useState({ [L]: prevText(L), [R]: prevText(R) })
-  const [noDiff, setNoDiff] = useState(prev?.noDiff ?? false)
+  const draft = state.drafts?.[pairKey]
+  const [texts, setTextsLocal] = useState({ [L]: draft?.texts[L] ?? prevText(L), [R]: draft?.texts[R] ?? prevText(R) })
+  const [noDiff, setNoDiffLocal] = useState(draft?.noDiff ?? prev?.noDiff ?? false)
+  const setTexts = (t) => { setTextsLocal(t); setDraft({ texts: t, noDiff }) }
+  const setNoDiff = (n) => { setNoDiffLocal(n); setDraft({ texts, noDiff: n }) }
   const changed = (p) => {
     const old = prev?.sides.find((s) => s.pen === p)
     return old && old.members.join() !== G[p].members.join()
