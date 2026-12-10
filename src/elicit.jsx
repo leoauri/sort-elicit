@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks'
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { bbox, corners, rectArea } from './geometry.js'
 import { penFill, penSolid, penStroke } from './colors.js'
 
@@ -6,9 +6,6 @@ export function ElicitStage({ state, update, tree, play, playAll, stop, playing,
   const total = state.pairs.length
   const open = state.queue.length
   const key = state.queue[0]
-
-  // A new pair on screen (after save or skip) silences the previous one.
-  useEffect(() => stop, [key])
 
   if (!key) {
     return (
@@ -25,8 +22,10 @@ export function ElicitStage({ state, update, tree, play, playAll, stop, playing,
     )
   }
 
+  // Moving on to another pair (skip or save) silences the current one.
   const skip = () => {
     if (open === 1) return
+    stop()
     update((s) => {
       const queue = [...s.queue.slice(1), s.queue[0]]
       return { queue, current: queue[0] }
@@ -35,6 +34,7 @@ export function ElicitStage({ state, update, tree, play, playAll, stop, playing,
   }
 
   const save = (sides) => {
+    stop()
     update((s) => {
       const old = s.answers[key]
       const entry = {
@@ -65,6 +65,9 @@ export function ElicitStage({ state, update, tree, play, playAll, stop, playing,
   )
 }
 
+// Play buttons don't take focus, so typing continues in the box that had it.
+const keepFocus = (e) => e.preventDefault()
+
 function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDraft, canSkip }) {
   const [a, b] = pairKey.split('|')
   const [L, R] = state.pairMeta[pairKey].flip ? [b, a] : [a, b]
@@ -74,6 +77,13 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
   const draft = state.drafts?.[pairKey]
   const [texts, setTextsLocal] = useState({ [L]: draft?.texts[L] ?? prevText(L), [R]: draft?.texts[R] ?? prevText(R) })
   const setTexts = (t) => { setTextsLocal(t); setDraft({ texts: t }) }
+  // Tab always moves between the two boxes. A new pair starts in the first box,
+  // or in the second if the first already has text.
+  const boxes = [useRef(null), useRef(null)]
+  useEffect(() => {
+    const i = [L, R].findIndex((p) => !texts[p].trim())
+    if (i >= 0) boxes[i].current?.focus()
+  }, [])
   const changed = (p) => {
     const old = prev?.sides.find((s) => s.pen === p)
     return old && old.members.join() !== G[p].members.join()
@@ -109,11 +119,11 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
               <h3>{i === 0 ? 'Left' : 'Right'}{G[p].rest ? ': the other sounds in this group' : ' group'}</h3>
               <span class="count">{G[p].members.length} sound{G[p].members.length > 1 ? 's' : ''}</span>
               {changed(p) && <span class="badge">changed</span>}
-              <button onClick={() => playAll(G[p].members, p)}>▶ Play all</button>
+              <button onMouseDown={keepFocus} onClick={() => playAll(G[p].members, p)}>▶ Play all</button>
             </header>
             <div class="members">
               {G[p].members.map((id, n) => (
-                <button key={id} class={playing === id ? 'playing' : ''} onClick={() => play(id)} title="Play">
+                <button key={id} class={playing === id ? 'playing' : ''} onMouseDown={keepFocus} onClick={() => play(id)} title="Play">
                   {n + 1}
                 </button>
               ))}
@@ -121,11 +131,18 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
             <label>
               Compared with the {i === 0 ? 'right' : 'left'} group, this group is more…
               <textarea
+                ref={boxes[i]}
                 rows={4}
                 value={texts[p]}
                 placeholder="one or more words"
                 onInput={(e) => setTexts({ ...texts, [p]: e.currentTarget.value })}
-                onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && submit()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit()
+                  if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                    e.preventDefault()
+                    boxes[1 - i].current?.focus()
+                  }
+                }}
               />
             </label>
           </section>
