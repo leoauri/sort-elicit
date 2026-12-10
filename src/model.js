@@ -60,18 +60,19 @@ export function computeTree(dots, pens) {
   return { parent, dotPen, children: liveChildren, direct, members, top, live, groups }
 }
 
+// Sets of sibling groups, each with its parent pen (null for the top level).
 export function siblingSets(tree) {
-  const sets = [tree.top]
+  const sets = [{ parent: null, groups: tree.top }]
   for (const [p, kids] of Object.entries(tree.children))
-    if (kids.length) sets.push(tree.groups[`${p}/rest`] ? [...kids, `${p}/rest`] : kids)
-  return sets.filter((set) => set.length >= 2)
+    if (kids.length) sets.push({ parent: p, groups: tree.groups[`${p}/rest`] ? [...kids, `${p}/rest`] : kids })
+  return sets.filter((set) => set.groups.length >= 2)
 }
 
 export const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`)
 
 export function pairsOf(tree) {
   const keys = []
-  for (const set of siblingSets(tree))
+  for (const { groups: set } of siblingSets(tree))
     for (let i = 0; i < set.length; i++) for (let j = i + 1; j < set.length; j++) keys.push(pairKey(set[i], set[j]))
   return keys
 }
@@ -110,9 +111,54 @@ function shuffle(xs) {
   return a
 }
 
+// Pairs within one sibling set, in random order but avoiding, where possible,
+// two pairs in a row that share a group.
+function spreadPairs(keys) {
+  const left = shuffle(keys)
+  const out = []
+  while (left.length) {
+    const last = out.length ? out[out.length - 1].split('|') : []
+    const i = Math.max(0, left.findIndex((k) => !k.split('|').some((g) => last.includes(g))))
+    out.push(...left.splice(i, 1))
+  }
+  return out
+}
+
+// Spread several sequences through one another, each keeping its own order and
+// taking turns in proportion to its length. Offsets stay away from the ends so
+// a short sequence isn't pushed to the front or back.
+function interleave(seqs) {
+  const slots = seqs.flatMap((seq) => {
+    const offset = 0.25 + 0.5 * Math.random()
+    return seq.map((k, i) => ({ k, at: (i + offset) / seq.length }))
+  })
+  return shuffle(slots).sort((a, b) => a.at - b.at).map((s) => s.k)
+}
+
+// Order for new pairs. The top-level groups are compared first. Below that, a
+// group's sub-groups are compared with each other before any of their own
+// sub-groups are, and the branches under different groups take turns, so the
+// sub-groups of one group don't come up many times in a row.
+function orderPairs(tree, keys) {
+  const want = new Set(keys)
+  const setOf = new Map(siblingSets(tree).map(({ parent, groups }) => [parent, groups]))
+  const branch = (p) => {
+    const groups = setOf.get(p) ?? []
+    const own = []
+    for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) {
+      const k = pairKey(groups[i], groups[j])
+      if (want.has(k)) own.push(k)
+    }
+    const kids = (p == null ? tree.top : tree.children[p]).map(branch).filter((seq) => seq.length)
+    return [...spreadPairs(own), ...interleave(kids)]
+  }
+  return branch(null)
+}
+
 // Reconcile elicitation progress with the current grouping. Pairs whose groups
 // kept their members stay done; pairs whose groups changed come back for
-// review (pre-filled); new pairs join the end of the queue. Answers for pairs
+// review (pre-filled); new pairs join the end of the queue, in the order of
+// orderPairs. Answers for pairs
 // that no longer exist are kept, in case the grouping comes back.
 export function syncElicitation(state, tree) {
   const keys = pairsOf(tree)
@@ -151,7 +197,7 @@ export function syncElicitation(state, tree) {
   if (state.current) add(state.current)
   review.filter((k) => !prev.includes(k)).forEach(add)
   prev.forEach(add)
-  shuffle(pending.filter((k) => !prev.includes(k))).forEach(add)
+  orderPairs(tree, pending.filter((k) => !prev.includes(k))).forEach(add)
 
   return { answers, pairMeta, queue, current: queue[0] ?? null, pairs: keys }
 }
