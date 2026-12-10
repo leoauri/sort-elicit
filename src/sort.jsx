@@ -18,6 +18,8 @@ const DOT_ROOM = 12 // px from an outline a sound needs to be drawn at full size
 const DOT_MIN = 0.3 // smallest a sound is drawn, as a fraction of full size
 const LABEL_ROOM = 34 // px from an outline a sound needs to show its label
 const TAB_ROOM = { grip: 54, del: 70, shrink: 94 } // px of outline width each tab button needs
+const EDGE_GRAB = 10 // px from an outline that alt+drag takes hold of that side
+const MIN_PEN = 24 // px: the smallest a group can be drawn or resized to
 const clampK = (k) => Math.min(40, Math.max(0.05, k))
 
 function zoomAt(v, sx, sy, f) {
@@ -156,15 +158,12 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const k = stateRef.current.view?.k ?? 1
     const margin = MARGIN / k
     const free = (d, c) => homeOf(c.x, c.y, G.pens) === (G.home[d] ?? null) && G.active.every((r) => edgeDist(c.x, c.y, r) >= margin * 0.999)
-    if (G.goalsFor !== G.pens || G.goalsK !== k) { G.goals = {}; G.goalsFor = G.pens; G.goalsK = k }
-    const goalOf = (d, a) => {
-      if (!(d in G.goals)) G.goals[d] = free(d, a) ? a : nearestSpot(a.x, a.y, G.home[d] ?? null, G.pens, margin)
-      return G.goals[d]
-    }
+    if (G.goalsFor !== G.pens || G.goalsK !== k) { G.goals = goals(G, free, margin, SEP / k); G.goalsFor = G.pens; G.goalsK = k }
+    const goalOf = (d) => G.goals[d]
     const changed = {}
     for (const [d, a] of Object.entries(G.anchors)) {
       if (!a || G.fixed.has(d)) continue
-      const goal = goalOf(d, a)
+      const goal = goalOf(d)
       if (!goal) continue
       const p = G.dots[d]
       const dist = Math.hypot(goal.x - p.x, goal.y - p.y)
@@ -191,6 +190,27 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     G.dots = { ...G.dots, ...changed }
     update((s) => ({ dots: { ...s.dots, ...changed } }))
     return true
+  }
+
+  // Where each pushed sound heads: its own spot if the outlines leave it
+  // free, else the nearest free point to it that keeps `sep` from where the
+  // other sounds are or are heading (if there is room for that).
+  function goals(G, free, margin, sep) {
+    const out = {}, taken = []
+    const later = []
+    for (const [d, a] of Object.entries(G.anchors)) {
+      if (!a || G.fixed.has(d)) taken.push(G.dots[d])
+      else if (free(d, a)) { out[d] = a; taken.push(a) }
+      else later.push([d, a])
+    }
+    const reach = margin * 4 + sep * 4 + Math.max(0, ...G.active.map((r) => Math.max(r.x1 - r.x0, r.y1 - r.y0)))
+    for (const [d, a] of later) {
+      const h = G.home[d] ?? null
+      const near = taken.filter((p) => Math.abs(p.x - a.x) < reach && Math.abs(p.y - a.y) < reach)
+      out[d] = nearestSpot(a.x, a.y, h, G.pens, margin, near, sep) ?? nearestSpot(a.x, a.y, h, G.pens, margin)
+      if (out[d]) taken.push(out[d])
+    }
+    return out
   }
 
   // The gesture is over; pushed sounds still settle back if they can.
@@ -276,6 +296,17 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const isDesc = (q) => { for (let p = q; p; p = tree.parent[p]) if (p === id) return true; return false }
     const s = stateRef.current
     const t = computeTree(s.dots, s.pens)
+    const sides = e.altKey && e.currentTarget.classList.contains('pen-edge') && sidesAt(s.pens[id], local(e))
+    if (sides) {
+      // Resize: the group alone changes; sounds it sweeps over are pushed aside.
+      ix.current = {
+        kind: 'pen', id, sides, start: local(e), moved: false, dx: 0, dy: 0,
+        moving: [id], carried: new Set(), tree: t, startPens: s.pens, startDots: s.dots,
+        limit: innerLimit(id, t, s.pens, s.dots),
+      }
+      beginDrift(t.dotPen, new Set())
+      return
+    }
     ix.current = {
       kind: 'pen', id, start: local(e), moved: false, dx: 0, dy: 0,
       moving: Object.keys(s.pens).filter(isDesc), // the group and its sub-groups
@@ -284,6 +315,62 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       at: { dx: 0, dy: 0 },
     }
     beginDrift(t.dotPen, ix.current.carried)
+  }
+
+  // Which sides of rectangle r the screen point p is on: {x: 'x0'|'x1'|null,
+  // y: 'y0'|'y1'|null}, or null if neither.
+  function sidesAt(r, p) {
+    const [wx, wy] = toWorld(view, p)
+    const tol = EDGE_GRAB / view.k
+    const pick = (v, a, b) => {
+      const da = Math.abs(v - a), db = Math.abs(v - b)
+      return Math.min(da, db) > tol ? null : da <= db ? 0 : 1
+    }
+    const sx = pick(wx, r.x0, r.x1), sy = pick(wy, r.y0, r.y1)
+    if (sx === null && sy === null) return null
+    return { x: sx === null ? null : sx ? 'x1' : 'x0', y: sy === null ? null : sy ? 'y1' : 'y0' }
+  }
+  const sideCursor = (sd) => (!sd ? '' : sd.x && sd.y ? ((sd.x === 'x0') === (sd.y === 'y0') ? 'nwse-resize' : 'nesw-resize') : sd.x ? 'ew-resize' : 'ns-resize')
+
+  // The box a resized group must keep holding so that nothing inside it is
+  // displaced: its sub-groups and its own sounds, with room.
+  function innerLimit(id, t, pens, dots) {
+    const kids = Object.keys(pens).filter((q) => t.parent[q] === id)
+    const m = (MARGIN * 1.01) / view.k
+    const pts = [
+      ...kids.flatMap((q) => corners(grow(pens[q], (PAD * 0.75) / view.k))),
+      ...t.direct[id].flatMap((d) => [[dots[d].x - m, dots[d].y - m], [dots[d].x + m, dots[d].y + m]]),
+    ]
+    if (!pts.length) return null
+    const b = bbox(pts), r = pens[id] // never past where the outline already is
+    return { x0: Math.max(b.x0, r.x0), y0: Math.max(b.y0, r.y0), x1: Math.min(b.x1, r.x1), y1: Math.min(b.y1, r.y1) }
+  }
+
+  // Resize the group by moving its grabbed sides to (dx, dy) from where they
+  // started, in small steps, pushing sounds out of its way as it grows. It
+  // stops shrinking where it would displace anything inside.
+  function resizePen(I, dx, dy) {
+    const k = view.k, G = drift.current, r0 = I.startPens[I.id], min = MIN_PEN / k, L = I.limit
+    const rectAt = (fx, fy) => {
+      const r = { ...r0 }
+      if (I.sides.x === 'x0') r.x0 = Math.min(r0.x0 + fx, r0.x1 - min, L ? L.x0 : Infinity)
+      if (I.sides.x === 'x1') r.x1 = Math.max(r0.x1 + fx, r0.x0 + min, L ? L.x1 : -Infinity)
+      if (I.sides.y === 'y0') r.y0 = Math.min(r0.y0 + fy, r0.y1 - min, L ? L.y0 : Infinity)
+      if (I.sides.y === 'y1') r.y1 = Math.max(r0.y1 + fy, r0.y0 + min, L ? L.y1 : -Infinity)
+      return r
+    }
+    const at = I.at ?? { dx: 0, dy: 0 }
+    const n = Math.max(1, Math.ceil((Math.hypot(dx - at.dx, dy - at.dy) * k) / STEP))
+    let pens = G.pens, dots = G.dots
+    for (let i = 1; i <= n; i++) {
+      pens = { ...I.startPens, [I.id]: rectAt(at.dx + ((dx - at.dx) * i) / n, at.dy + ((dy - at.dy) * i) / n) }
+      dots = settle(dots, pens, I.tree.dotPen, { margin: MARGIN / k, sep: SEP / k, active: [pens[I.id]] }).dots
+    }
+    I.at = { dx, dy }
+    G.pens = pens
+    G.dots = dots
+    G.active = [pens[I.id]]
+    update(() => ({ pens, dots }))
   }
 
   // Move the dragged group to (dx, dy) in small steps; at each step it pushes
@@ -315,7 +402,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const G = drift.current
     const k = view.k
     const res = place({
-      id, pens, moving, carried, tree: I.tree, dots: G.dots, ptr,
+      id, pens, moving, carried, tree: I.tree, dots: G.dots, ptr, keepParent: !!I.sides,
       pad: PAD / k, gap: GAP / k, margin: MARGIN / k, sep: SEP / k,
     })
     if (res.problem) return res
@@ -339,7 +426,10 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     update(() => ({ pens, dots }))
     const pushed = Object.keys(dots).filter((d) => !I.carried.has(d) &&
       (dots[d].x !== I.startDots[d].x || dots[d].y !== I.startDots[d].y))
-    log('move-group', { group: I.id, dx: I.dx, dy: I.dy, parent: res.target, changed: res.changed, pushed })
+    if (I.sides) {
+      const { x0, y0, x1, y1 } = I.startPens[I.id], to = pens[I.id]
+      log('resize-group', { group: I.id, from: { x0, y0, x1, y1 }, to: { x0: to.x0, y0: to.y0, x1: to.x1, y1: to.y1 }, changed: res.changed, pushed })
+    } else log('move-group', { group: I.id, dx: I.dx, dy: I.dy, parent: res.target, changed: res.changed, pushed })
   }
 
   // Put the dragged group back where it was; sounds it pushed wander back.
@@ -384,7 +474,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       update((s) => ({ dots: { ...s.dots, [I.id]: { x: I.orig.x + I.dx, y: I.orig.y + I.dy } } }))
     } else if (I.kind === 'pen') {
       I.ptr = { x: toWorld(view, p)[0], y: toWorld(view, p)[1] }
-      dragPen(I, I.dx, I.dy)
+      I.sides ? resizePen(I, I.dx, I.dy) : dragPen(I, I.dx, I.dy)
     }
   }
 
@@ -422,7 +512,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const r = rectOf(...I.start, ...I.end)
     const G = drift.current
     const refuse = (msg) => { endDrift(I.startPens, []); if (msg) say(msg) }
-    if ((r.x1 - r.x0) * view.k < 24 || (r.y1 - r.y0) * view.k < 24) return refuse()
+    if ((r.x1 - r.x0) * view.k < MIN_PEN || (r.y1 - r.y0) * view.k < MIN_PEN) return refuse()
     const s = stateRef.current
     const id = 'g' + Math.random().toString(36).slice(2, 8)
     const hue = Math.round((s.hueBase + s.penCount * 137.508) % 360)
@@ -520,7 +610,8 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
               <g key={id} class={`pen ${hlPens.has(id) ? 'hl' : ''}`}>
                 <rect {...box} fill={penFill(p.hue)} stroke={penStroke(p.hue)} stroke-width={2 / k}
                   stroke-dasharray={empty ? `${6 / k} ${4 / k}` : undefined} class="pen-body" />
-                <rect {...box} class="pen-edge" stroke-width={14 / k} onPointerDown={onPenDown(id)} />
+                <rect {...box} class="pen-edge" stroke-width={(2 * EDGE_GRAB) / k} onPointerDown={onPenDown(id)}
+                  onPointerMove={(e) => { e.currentTarget.style.cursor = e.altKey ? sideCursor(sidesAt(p, local(e))) : '' }} />
               </g>
             )
           })}
@@ -572,7 +663,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
 
       <div class="help">
         <b>Click</b> a sound to hear it · <b>drag</b> on empty space to draw a group (inside a group for a sub-group) ·
-        <b>drag sounds</b> into groups · <b>drag a group</b> by its tab or edge, into another group to nest it ·
+        <b>drag sounds</b> into groups · <b>drag a group</b> by its tab or edge, into another group to nest it (<b>alt+drag</b> an edge or corner to resize) ·
         <b>pinch / scroll</b> to zoom and pan (or hold space and drag)
       </div>
       {flash && <div class="flash" key={flash.t}>{flash.text}</div>}

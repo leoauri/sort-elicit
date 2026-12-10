@@ -90,10 +90,11 @@ export function resolve(pens, parent, { pad, gap, pinned, dirty, origin, maxIter
 // is the grouping before; `dots` the sound positions now. Returns the new
 // pens and dots, the group it joined, what else changed, and a problem if it
 // can't be done without changing some other sound's or group's membership.
-export function place({ id, pens, moving, carried, tree, dots, ptr, pad, gap, margin, sep }) {
+// With `keepParent` (a resized group) it stays in the group it was in.
+export function place({ id, pens, moving, carried, tree, dots, ptr, pad, gap, margin, sep, keepParent = false }) {
   const M = pens[id]
   const others = Object.keys(pens).filter((q) => !moving.includes(q))
-  const target = pickTarget(M, others, pens, ptr)
+  const target = keepParent ? tree.parent[id] ?? null : pickTarget(M, others, pens, ptr)
   const parent = { ...tree.parent, [id]: target }
   const pinned = new Set(moving)
   for (let q = target; q; q = parent[q]) pinned.add(q)
