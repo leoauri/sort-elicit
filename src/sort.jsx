@@ -1,9 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { bbox, chaikin, polyArea, polyPath, relation, simplifyClosed, translate } from './geometry.js'
-import { sortIssues } from './model.js'
+import { bbox, corners, edgeDist, grow, moveRect, rectArea, rectOf, segmentHits } from './geometry.js'
+import { computeTree, sortIssues } from './model.js'
+import { homeOf, nearestSpot, settle } from './push.js'
+import { place } from './layout.js'
 import { penFill, penStroke } from './colors.js'
 
 const CLICK_SLOP = 4 // px of movement before a press counts as a drag
+const MARGIN = 14 // px kept clear between a pushed sound and any outline
+const PAD = 24 // px a group grows by around a group dropped into it
+const GAP = 12 // px kept between sibling groups pushed apart
+const SEP = 18 // px kept between a pushed sound and other sounds, where there is room
+const STEP = 6 // px: a dragged or drawn group moves in steps this small, so it sweeps sounds along
+const RETURN_RATE = 8 // per second: how quickly a pushed sound heads back to its spot
+const RETURN_MIN = 150 // px/s: the slowest it heads back, so it arrives
 const clampK = (k) => Math.min(40, Math.max(0.05, k))
 
 function zoomAt(v, sx, sy, f) {
@@ -16,11 +25,18 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
   const ix = useRef(null) // the gesture in progress
   const pointers = useRef(new Map())
   const space = useRef(false)
-  const [lasso, setLasso] = useState(null)
+  const [draft, setDraft] = useState(null)
   const [flash, setFlash] = useState(null)
   const [hl, setHl] = useState(null)
   const stateRef = useRef(state)
   stateRef.current = state
+  // Sounds pushed aside by a group being drawn or dragged, and where they
+  // came from. While the gesture lasts (and until they have settled after
+  // it), each heads back to its spot whenever the group no longer blocks it.
+  // { anchors: {id: {x, y}}, home: {id: pen}, fixed: Set, active: [rect],
+  //   pens, dots, gesture: bool }
+  const drift = useRef(null)
+  const raf = useRef(0)
   const view = state.view ?? { x: 0, y: 0, k: 1 }
 
   const setView = (fn) => update((s) => ({ view: fn(s.view ?? { x: 0, y: 0, k: 1 }) }))
@@ -42,7 +58,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
 
   function fit() {
     const s = stateRef.current
-    const pts = [...Object.values(s.dots).map((d) => [d.x, d.y]), ...Object.values(s.pens).flatMap((p) => p.points)]
+    const pts = [...Object.values(s.dots).map((d) => [d.x, d.y]), ...Object.values(s.pens).flatMap(corners)]
     const b = bbox(pts)
     const r = svgRef.current.getBoundingClientRect()
     const pad = 60
@@ -80,9 +96,10 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const onKey = (e) => {
       if (e.target.closest?.('input, textarea')) return
       if (e.code === 'Space') { space.current = e.type === 'keydown'; e.preventDefault() }
-      if (e.code === 'Escape' && ix.current?.kind === 'lasso') { ix.current = null; setLasso(null) }
+      if (e.code === 'Escape' && ix.current?.kind === 'draw') { ix.current = null; cancelDraw() }
     }
     svg.addEventListener('wheel', onWheel, { passive: false })
+    const stopDrift = () => cancelAnimationFrame(raf.current)
     svg.addEventListener('gesturestart', onGStart)
     svg.addEventListener('gesturechange', onGChange)
     window.addEventListener('keydown', onKey)
@@ -93,6 +110,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       svg.removeEventListener('gesturechange', onGChange)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keyup', onKey)
+      stopDrift()
     }
   }, [])
 
@@ -101,15 +119,95 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     pointers.current.set(e.pointerId, local(e))
   }
 
+  // Start tracking pushed sounds for a new gesture. Sounds still on their way
+  // back from the last one keep their spots.
+  function beginDrift(home, fixed) {
+    const s = stateRef.current
+    const anchors = { ...s.dots }
+    const prev = drift.current
+    if (prev) for (const [d, a] of Object.entries(prev.anchors)) if (a && !fixed.has(d)) anchors[d] = a
+    drift.current = { anchors, home, fixed, active: [], pens: s.pens, dots: s.dots, gesture: true }
+    cancelAnimationFrame(raf.current)
+    let last = null
+    const tick = (t) => {
+      const dt = last === null ? 0 : Math.min(0.05, (t - last) / 1000)
+      last = t
+      const moved = driftStep(dt)
+      if (drift.current && (drift.current.gesture || moved)) raf.current = requestAnimationFrame(tick)
+      else drift.current = null
+    }
+    raf.current = requestAnimationFrame(tick)
+  }
+
+  // Move each pushed sound a step towards its spot or, while the group being
+  // drawn or dragged covers that, towards the nearest free point to it. Steps
+  // must keep the sound in its group and clear of that group. A sound with
+  // the group between it and its goal goes round the group's nearer side;
+  // blocked otherwise, it slides along the outline (outlines are axis
+  // aligned, so moving on one axis alone does that).
+  function driftStep(dt) {
+    const G = drift.current
+    if (!G || !dt) return !!G
+    const k = stateRef.current.view?.k ?? 1
+    const margin = MARGIN / k
+    const free = (d, c) => homeOf(c.x, c.y, G.pens) === (G.home[d] ?? null) && G.active.every((r) => edgeDist(c.x, c.y, r) >= margin * 0.999)
+    if (G.goalsFor !== G.pens || G.goalsK !== k) { G.goals = {}; G.goalsFor = G.pens; G.goalsK = k }
+    const goalOf = (d, a) => {
+      if (!(d in G.goals)) G.goals[d] = free(d, a) ? a : nearestSpot(a.x, a.y, G.home[d] ?? null, G.pens, margin)
+      return G.goals[d]
+    }
+    const changed = {}
+    for (const [d, a] of Object.entries(G.anchors)) {
+      if (!a || G.fixed.has(d)) continue
+      const goal = goalOf(d, a)
+      if (!goal) continue
+      const p = G.dots[d]
+      const dist = Math.hypot(goal.x - p.x, goal.y - p.y)
+      if (dist < 1e-9) continue
+      const len = Math.min(dist, Math.max(dist * RETURN_RATE * dt, (RETURN_MIN / k) * dt))
+      const c = len >= dist ? goal : { x: p.x + ((goal.x - p.x) * len) / dist, y: p.y + ((goal.y - p.y) * len) / dist }
+      const tries = [c]
+      const wall = G.active.map((r) => grow(r, margin * 0.999)).find((r) => segmentHits(p, goal, r))
+      if (wall) {
+        const step = Math.min(len, (RETURN_MIN / k) * dt * 3)
+        if (p.x > wall.x0 && p.x < wall.x1) {
+          const side = Math.abs(p.x - wall.x0) < Math.abs(wall.x1 - p.x) ? wall.x0 - 1e-6 : wall.x1 + 1e-6
+          tries.push({ x: p.x + Math.sign(side - p.x) * Math.min(step, Math.abs(side - p.x)), y: p.y })
+        } else if (p.y > wall.y0 && p.y < wall.y1) {
+          const side = goal.y < (wall.y0 + wall.y1) / 2 ? wall.y0 - 1e-6 : wall.y1 + 1e-6
+          tries.push({ x: p.x, y: p.y + Math.sign(side - p.y) * Math.min(step, Math.abs(side - p.y)) })
+        }
+      }
+      tries.push({ x: c.x, y: p.y }, { x: p.x, y: c.y })
+      const next = tries.find((q) => (q.x !== p.x || q.y !== p.y) && free(d, q))
+      if (next) changed[d] = next
+    }
+    if (!Object.keys(changed).length) return false
+    G.dots = { ...G.dots, ...changed }
+    update((s) => ({ dots: { ...s.dots, ...changed } }))
+    return true
+  }
+
+  // The gesture is over; pushed sounds still settle back if they can.
+  function endDrift(pens, active) {
+    const G = drift.current
+    if (!G) return
+    G.pens = pens
+    G.active = active
+    G.gesture = false
+  }
+
   function startPinch() {
     const [a, b] = [...pointers.current.values()]
+    const I = ix.current
+    if (I?.kind === 'draw') cancelDraw()
+    if (I?.kind === 'pen') I.moved ? revertPen(I) : endDrift(I.startPens, [])
     ix.current = {
       kind: 'pinch',
       dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
       mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
       v: view,
     }
-    setLasso(null)
   }
 
   const onBgDown = (e) => {
@@ -122,8 +220,38 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       return
     }
     if (e.button !== 0) return
-    ix.current = { kind: 'lasso', points: [toWorld(view, p)] }
-    setLasso(ix.current.points)
+    const w = toWorld(view, p)
+    const s = stateRef.current
+    const t = computeTree(s.dots, s.pens)
+    ix.current = { kind: 'draw', start: w, end: w, startPens: s.pens, tree: t }
+    beginDrift(t.dotPen, new Set())
+  }
+
+  // Grow the outline being drawn towards `end` in small steps, pushing the
+  // sounds it covers aside as it goes.
+  function drawTo(I, end) {
+    const G = drift.current
+    const k = view.k
+    const n = Math.max(1, Math.ceil((Math.hypot(end[0] - I.end[0], end[1] - I.end[1]) * k) / STEP))
+    let dots = G.dots, r
+    for (let i = 1; i <= n; i++) {
+      r = rectOf(...I.start, I.end[0] + ((end[0] - I.end[0]) * i) / n, I.end[1] + ((end[1] - I.end[1]) * i) / n)
+      const pens = { ...I.startPens, ' draft': r }
+      dots = settle(dots, pens, G.home, { margin: MARGIN / k, sep: SEP / k, active: [r] }).dots
+      G.pens = pens
+      G.active = [r]
+    }
+    I.end = end
+    G.dots = dots
+    setDraft(r)
+    update(() => ({ dots }))
+  }
+
+  // Drop the outline being drawn: the sounds it pushed wander back.
+  function cancelDraw() {
+    const I = ix.current?.kind === 'draw' ? ix.current : null
+    setDraft(null)
+    endDrift(I?.startPens ?? stateRef.current.pens, [])
   }
 
   const onDotDown = (id) => (e) => {
@@ -131,7 +259,8 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     if (e.button !== 0) return
     capture(e)
     if (pointers.current.size > 1) return startPinch()
-    ix.current = { kind: 'dot', id, start: local(e), orig: { ...state.dots[id] }, moved: false, dx: 0, dy: 0 }
+    if (drift.current) drift.current.anchors[id] = null // dragged by hand: no longer heading back
+    ix.current = { kind: 'dot', id, start: local(e), orig: { ...stateRef.current.dots[id] }, moved: false, dx: 0, dy: 0 }
   }
 
   const onPenDown = (id) => (e) => {
@@ -140,9 +269,82 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     capture(e)
     if (pointers.current.size > 1) return startPinch()
     const isDesc = (q) => { for (let p = q; p; p = tree.parent[p]) if (p === id) return true; return false }
-    const pens = Object.fromEntries(Object.keys(state.pens).filter(isDesc).map((q) => [q, state.pens[q].points]))
-    const dots = Object.fromEntries(tree.members[id].map((d) => [d, state.dots[d]]))
-    ix.current = { kind: 'pen', id, start: local(e), pens, dots, moved: false, dx: 0, dy: 0 }
+    const s = stateRef.current
+    const t = computeTree(s.dots, s.pens)
+    ix.current = {
+      kind: 'pen', id, start: local(e), moved: false, dx: 0, dy: 0,
+      moving: Object.keys(s.pens).filter(isDesc), // the group and its sub-groups
+      carried: new Set(t.members[id]),
+      tree: t, startPens: s.pens, startDots: s.dots, // to settle against, or to restore
+      at: { dx: 0, dy: 0 },
+    }
+    beginDrift(t.dotPen, ix.current.carried)
+  }
+
+  // Move the dragged group to (dx, dy) in small steps; at each step it pushes
+  // the sounds it runs into out of its way, keeping them in their own group.
+  function dragPen(I, dx, dy) {
+    const margin = MARGIN / view.k
+    const n = Math.max(1, Math.ceil((Math.hypot(dx - I.at.dx, dy - I.at.dy) * view.k) / STEP))
+    const G = drift.current
+    let pens = G.pens, dots = G.dots
+    for (let i = 1; i <= n; i++) {
+      const sx = I.at.dx + ((dx - I.at.dx) * i) / n, sy = I.at.dy + ((dy - I.at.dy) * i) / n
+      pens = { ...I.startPens }
+      for (const q of I.moving) pens[q] = moveRect(I.startPens[q], sx, sy)
+      dots = { ...dots }
+      for (const d of I.carried) dots[d] = { x: I.startDots[d].x + sx, y: I.startDots[d].y + sy }
+      dots = settle(dots, pens, I.tree.dotPen, { margin, sep: SEP / view.k, active: [pens[I.id]], fixed: I.carried }).dots
+    }
+    I.at = { dx, dy }
+    G.pens = pens
+    G.dots = dots
+    G.active = [pens[I.id]]
+    update(() => ({ pens, dots }))
+  }
+
+  // Place a dropped or drawn group with layout.place (it joins a group it
+  // lands on, which grows; groups in the way are pushed aside). Sounds that
+  // moved with a pushed group keep heading for their spots within it.
+  function placePen(I, id, pens, moving, carried, ptr) {
+    const G = drift.current
+    const k = view.k
+    const res = place({
+      id, pens, moving, carried, tree: I.tree, dots: G.dots, ptr,
+      pad: PAD / k, gap: GAP / k, margin: MARGIN / k, sep: SEP / k,
+    })
+    if (res.problem) return res
+    for (const [d, a] of Object.entries(G.anchors)) {
+      const sh = a && !carried.has(d) && I.tree.dotPen[d] && res.shift[I.tree.dotPen[d]]
+      if (sh && (sh.dx || sh.dy)) G.anchors[d] = { x: a.x + sh.dx, y: a.y + sh.dy }
+    }
+    G.dots = res.dots
+    endDrift(res.pens, [id, ...res.changed].map((q) => res.pens[q]))
+    return res
+  }
+
+  function dropPen(I) {
+    const res = placePen(I, I.id, drift.current.pens, I.moving, I.carried, I.ptr)
+    if (res.problem) {
+      revertPen(I)
+      say(res.problem)
+      return
+    }
+    const { pens, dots } = res
+    update(() => ({ pens, dots }))
+    const pushed = Object.keys(dots).filter((d) => !I.carried.has(d) &&
+      (dots[d].x !== I.startDots[d].x || dots[d].y !== I.startDots[d].y))
+    log('move-group', { group: I.id, dx: I.dx, dy: I.dy, parent: res.target, changed: res.changed, pushed })
+  }
+
+  // Put the dragged group back where it was; sounds it pushed wander back.
+  function revertPen(I) {
+    const G = drift.current
+    G.dots = { ...G.dots }
+    for (const d of I.carried) G.dots[d] = I.startDots[d]
+    endDrift(I.startPens, [])
+    const dots = G.dots
+    update(() => ({ pens: I.startPens, dots }))
   }
 
   const onMove = (e) => {
@@ -165,13 +367,8 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       update(() => ({ view: { ...I.v, x: I.v.x + p.x - I.start.x, y: I.v.y + p.y - I.start.y } }))
       return
     }
-    if (I.kind === 'lasso') {
-      const w = toWorld(view, p)
-      const last = I.points[I.points.length - 1]
-      if (Math.hypot(w[0] - last[0], w[1] - last[1]) * view.k > 3) {
-        I.points.push(w)
-        setLasso([...I.points])
-      }
+    if (I.kind === 'draw') {
+      drawTo(I, toWorld(view, p))
       return
     }
     if (!I.moved && Math.hypot(p.x - I.start.x, p.y - I.start.y) < CLICK_SLOP) return
@@ -181,13 +378,8 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     if (I.kind === 'dot') {
       update((s) => ({ dots: { ...s.dots, [I.id]: { x: I.orig.x + I.dx, y: I.orig.y + I.dy } } }))
     } else if (I.kind === 'pen') {
-      update((s) => {
-        const pens = { ...s.pens }
-        for (const [q, pts] of Object.entries(I.pens)) pens[q] = { ...pens[q], points: translate(pts, I.dx, I.dy) }
-        const dots = { ...s.dots }
-        for (const [d, o] of Object.entries(I.dots)) dots[d] = { x: o.x + I.dx, y: o.y + I.dy }
-        return { pens, dots }
-      })
+      I.ptr = { x: toWorld(view, p)[0], y: toWorld(view, p)[1] }
+      dragPen(I, I.dx, I.dy)
     }
   }
 
@@ -199,48 +391,42 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       if (pointers.current.size === 0) ix.current = null
       return
     }
-    ix.current = null
     if (e.type === 'pointercancel') {
-      setLasso(null)
+      if (I.kind === 'draw') cancelDraw()
+      if (I.kind === 'pen') I.moved ? revertPen(I) : endDrift(I.startPens, [])
+      ix.current = null
       return
     }
+    ix.current = null
 
     if (I.kind === 'dot') {
       if (!I.moved) play(I.id)
       else log('move-sound', { sound: I.id, from: I.orig, to: { x: I.orig.x + I.dx, y: I.orig.y + I.dy } })
-    } else if (I.kind === 'pen' && I.moved) {
-      const others = Object.entries(stateRef.current.pens).filter(([q]) => !(q in I.pens))
-      const clash = Object.values(I.pens).some((pts) =>
-        others.some(([, o]) => relation(translate(pts, I.dx, I.dy), o.points) === 'overlap'),
-      )
-      if (clash) {
-        update((s) => {
-          const pens = { ...s.pens }
-          for (const [q, pts] of Object.entries(I.pens)) pens[q] = { ...pens[q], points: pts }
-          return { pens, dots: { ...s.dots, ...I.dots } }
-        })
-        say('Groups can’t partly overlap: drop it fully inside or fully outside another group')
-      } else log('move-group', { group: I.id, dx: I.dx, dy: I.dy })
-    } else if (I.kind === 'lasso') {
-      setLasso(null)
-      finishLasso(I.points)
+    } else if (I.kind === 'pen') {
+      I.moved ? dropPen(I) : endDrift(I.startPens, [])
+    } else if (I.kind === 'draw') {
+      setDraft(null)
+      finishDraw(I)
     }
   }
 
-  function finishLasso(points) {
-    const b = bbox(points)
-    if ((b.x1 - b.x0) * view.k < 24 || (b.y1 - b.y0) * view.k < 24) return
-    const poly = chaikin(simplifyClosed(points, 1.5 / view.k))
-    if (poly.length < 6 || polyArea(poly) * view.k * view.k < 400) return
+  // A new group starts empty: sounds under it have been pushed out as it was
+  // drawn. Drawn over other groups, it joins one of them like a dropped group.
+  // If it is refused, the sounds wander back.
+  function finishDraw(I) {
+    const r = rectOf(...I.start, ...I.end)
+    const G = drift.current
+    const refuse = (msg) => { endDrift(I.startPens, []); if (msg) say(msg) }
+    if ((r.x1 - r.x0) * view.k < 24 || (r.y1 - r.y0) * view.k < 24) return refuse()
     const s = stateRef.current
-    if (Object.values(s.pens).some((p) => relation(poly, p.points) === 'overlap')) {
-      say('Outlines can’t cross: draw a group fully inside or fully outside other groups')
-      return
-    }
     const id = 'g' + Math.random().toString(36).slice(2, 8)
     const hue = Math.round((s.hueBase + s.penCount * 137.508) % 360)
-    update((s) => ({ pens: { ...s.pens, [id]: { points: poly, hue } }, penCount: s.penCount + 1 }))
-    log('create-group', { group: id, points: poly.length })
+    const res = placePen(I, id, { ...I.startPens, [id]: { ...r, hue } }, [id], new Set(), { x: I.end[0], y: I.end[1] })
+    if (res.problem) return refuse(res.problem)
+    const { pens, dots } = res
+    update(() => ({ pens, dots, penCount: s.penCount + 1 }))
+    const pushed = Object.keys(dots).filter((d) => dots[d].x !== s.dots[d].x || dots[d].y !== s.dots[d].y)
+    log('create-group', { group: id, rect: pens[id], parent: res.target, changed: res.changed, pushed })
   }
 
   function deletePen(id) {
@@ -254,7 +440,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
   const soundIds = useMemo(() => sounds.map((s) => s.id), [sounds])
   const issues = useMemo(() => sortIssues(tree, soundIds, state.played), [tree, soundIds, state.played])
   const pensBySize = useMemo(
-    () => Object.keys(state.pens).sort((a, b) => polyArea(state.pens[b].points) - polyArea(state.pens[a].points)),
+    () => Object.keys(state.pens).sort((a, b) => rectArea(state.pens[b]) - rectArea(state.pens[a])),
     [state.pens],
   )
   const names = useMemo(() => Object.fromEntries(sounds.map((s) => [s.id, s.name])), [sounds])
@@ -277,19 +463,19 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
         <g transform={`translate(${view.x},${view.y}) scale(${k})`}>
           {pensBySize.map((id) => {
             const p = state.pens[id]
-            const d = polyPath(p.points)
+            const box = { x: p.x0, y: p.y0, width: p.x1 - p.x0, height: p.y1 - p.y0, rx: 8 / k }
             const empty = !tree.live(id)
             return (
               <g key={id} class={`pen ${hlPens.has(id) ? 'hl' : ''}`}>
-                <path d={d} fill={penFill(p.hue)} stroke={penStroke(p.hue)} stroke-width={2 / k}
+                <rect {...box} fill={penFill(p.hue)} stroke={penStroke(p.hue)} stroke-width={2 / k}
                   stroke-dasharray={empty ? `${6 / k} ${4 / k}` : undefined} class="pen-body" />
-                <path d={d} class="pen-edge" stroke-width={14 / k} onPointerDown={onPenDown(id)} />
+                <rect {...box} class="pen-edge" stroke-width={14 / k} onPointerDown={onPenDown(id)} />
               </g>
             )
           })}
-          {lasso && lasso.length > 1 && (
-            <path class="lasso" d={'M' + lasso.map(([x, y]) => `${x},${y}`).join('L')} stroke-width={2 / k}
-              stroke-dasharray={`${5 / k} ${4 / k}`} />
+          {draft && (
+            <rect class="lasso" x={draft.x0} y={draft.y0} width={draft.x1 - draft.x0} height={draft.y1 - draft.y0}
+              rx={8 / k} stroke-width={2 / k} stroke-dasharray={`${5 / k} ${4 / k}`} />
           )}
           {soundIds.map((id) => {
             const { x, y } = state.dots[id]
@@ -305,9 +491,8 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
           })}
           {pensBySize.map((id) => {
             const p = state.pens[id]
-            const top = p.points.reduce((a, b) => (b[1] < a[1] ? b : a))
             return (
-              <g key={id} class="tab" transform={`translate(${top[0]},${top[1]}) scale(${1 / k})`}>
+              <g key={id} class="tab" transform={`translate(${p.x0 + 36 / k},${p.y0}) scale(${1 / k})`}>
                 <g onPointerDown={onPenDown(id)} class="grip">
                   <rect x={-26} y={-11} width={34} height={22} rx={11} fill={penStroke(p.hue)} />
                   <path d="M-17,-4h12M-17,0h12M-17,4h12" stroke="white" stroke-width={1.5} />
@@ -325,9 +510,9 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       </svg>
 
       <div class="help">
-        <b>Click</b> a sound to hear it · <b>drag</b> sounds to move them · <b>draw a loop</b> on empty space to make a group
-        (draw inside a group for a sub-group) · <b>drag a group</b> by its tab or outline · <b>pinch / scroll</b> to zoom and pan
-        (or hold space and drag)
+        <b>Click</b> a sound to hear it · <b>drag</b> on empty space to draw a group (inside a group for a sub-group) ·
+        <b>drag sounds</b> into groups · <b>drag a group</b> by its tab or edge, into another group to nest it ·
+        <b>pinch / scroll</b> to zoom and pan (or hold space and drag)
       </div>
       {flash && <div class="flash" key={flash.t}>{flash.text}</div>}
 

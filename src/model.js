@@ -1,5 +1,5 @@
 // Grouping model. Membership is spatial: a sound belongs to the smallest pen
-// whose outline contains it, and a pen's parent is the smallest pen containing
+// (rectangle) containing it, and a pen's parent is the smallest pen containing
 // it. Partial overlaps are refused at edit time, so this always forms a tree.
 //
 // Elicitation compares sibling groups only: the top-level groups with each
@@ -9,11 +9,11 @@
 //
 // Groups compared in elicitation are keyed by id: a pen id, or `<pen>/rest`.
 
-import { pointInPoly, polyArea, relation } from './geometry.js'
+import { inRect, rectArea, relation } from './geometry.js'
 
 export function computeTree(dots, pens) {
   const ids = Object.keys(pens)
-  const area = Object.fromEntries(ids.map((id) => [id, polyArea(pens[id].points)]))
+  const area = Object.fromEntries(ids.map((id) => [id, rectArea(pens[id])]))
   const bySize = [...ids].sort((a, b) => area[a] - area[b])
 
   const parent = {}
@@ -21,13 +21,13 @@ export function computeTree(dots, pens) {
     parent[id] = null
     for (const q of bySize) {
       if (q === id || area[q] <= area[id]) continue
-      if (relation(pens[id].points, pens[q].points) === 'inside') { parent[id] = q; break }
+      if (relation(pens[id], pens[q]) === 'inside') { parent[id] = q; break }
     }
   }
 
   const dotPen = {}
   for (const [d, { x, y }] of Object.entries(dots)) {
-    dotPen[d] = bySize.find((p) => pointInPoly(x, y, pens[p].points)) ?? null
+    dotPen[d] = bySize.find((p) => inRect(x, y, pens[p])) ?? null
   }
 
   const children = Object.fromEntries(ids.map((id) => [id, []]))

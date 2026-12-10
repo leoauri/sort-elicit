@@ -1,0 +1,124 @@
+// Placing a group that was dropped or drawn: it goes into a group it lands
+// on, which grows to hold it, and groups in the way are pushed aside with
+// everything in them. Sounds only ever change group by being dragged, so
+// sounds the moved outlines cover are pushed out afterwards (see push.js).
+
+import { grow, inRect, intersectionArea, moveRect, rectArea, relation, union, within } from './geometry.js'
+import { computeTree } from './model.js'
+import { settle } from './push.js'
+
+const centre = (r) => ({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 })
+const near = (a, b, gap) => a.x0 < b.x1 + gap && b.x0 < a.x1 + gap && a.y0 < b.y1 + gap && b.y0 < a.y1 + gap
+
+// The group that rectangle M (placed among `ids`) should join. If M lands on
+// groups (overlapping or covering them), it joins the innermost of them: the
+// smallest under the pointer, else the one it covers most. Otherwise it joins
+// the smallest group it lies inside, or none.
+export function pickTarget(M, ids, pens, ptr) {
+  const hits = ids.filter((q) => ['overlap', 'contains'].includes(relation(M, pens[q])))
+  const hit = hits.filter((q) => !hits.some((o) => o !== q && relation(pens[o], pens[q]) === 'inside'))
+  const bySize = (a, b) => rectArea(pens[a]) - rectArea(pens[b])
+  if (hit.length) {
+    const under = hit.filter((q) => inRect(ptr.x, ptr.y, pens[q])).sort(bySize)
+    if (under.length) return under[0]
+    return hit.sort((a, b) => intersectionArea(M, pens[b]) - intersectionArea(M, pens[a]) || bySize(a, b))[0]
+  }
+  return ids.filter((q) => relation(M, pens[q]) === 'inside').sort(bySize)[0] ?? null
+}
+
+// Make the rectangles agree with `parent` again after the pens in `dirty`
+// changed: a parent grows to hold a child that pokes out (or comes within
+// pad / 2 of its edge), and a sibling that a changed group runs into (or comes
+// within `gap` of) is pushed away, sub-groups and all. Pinned pens never move.
+// Only changed pens are checked, so the rest of the layout is left as it is.
+// Returns the new rectangles, how far each pen was moved, and the changed pens.
+export function resolve(pens, parent, { pad, gap, pinned, dirty, origin, maxIter = 300 }) {
+  pens = { ...pens }
+  const ids = Object.keys(pens)
+  const kids = Object.fromEntries([[null, []], ...ids.map((q) => [q, []])])
+  for (const q of ids) kids[parent[q] ?? null].push(q)
+  const subtree = (q) => [q, ...kids[q].flatMap(subtree)]
+  const shift = Object.fromEntries(ids.map((q) => [q, { dx: 0, dy: 0 }]))
+  dirty = new Set(dirty)
+
+  const moveTree = (q, dx, dy) => {
+    for (const s of subtree(q)) {
+      pens[s] = moveRect(pens[s], dx, dy)
+      shift[s] = { dx: shift[s].dx + dx, dy: shift[s].dy + dy }
+    }
+    dirty.add(q)
+  }
+
+  for (let iter = 0; iter < maxIter; iter++) {
+    let changed = false
+    for (const q of [...dirty]) {
+      const p = parent[q] ?? null
+      // A parent holds its children.
+      if (p && !within(grow(pens[q], pad / 2), pens[p])) {
+        pens[p] = { ...pens[p], ...union(pens[p], grow(pens[q], pad)) }
+        dirty.add(p)
+        changed = true
+      }
+      // Siblings keep apart: the one that isn't pinned, or else the one
+      // farther from where the change started, makes way.
+      for (const o of kids[p]) {
+        if (o === q || !near(pens[q], pens[o], gap)) continue
+        let [mover, other] = [o, q]
+        if (pinned.has(o)) {
+          if (pinned.has(q)) continue
+          ;[mover, other] = [q, o]
+        } else if (!pinned.has(q)) {
+          const d = (r) => Math.hypot(centre(r).x - origin.x, centre(r).y - origin.y)
+          if (d(pens[q]) > d(pens[o])) [mover, other] = [q, o]
+        }
+        const m = pens[mover], b = pens[other]
+        const cm = centre(m), cb = centre(b)
+        const dx = cm.x >= cb.x ? b.x1 + gap - m.x0 : b.x0 - gap - m.x1
+        const dy = cm.y >= cb.y ? b.y1 + gap - m.y0 : b.y0 - gap - m.y1
+        if (Math.abs(dx) <= Math.abs(dy)) moveTree(mover, dx, 0)
+        else moveTree(mover, 0, dy)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+  return { pens, shift, dirty: [...dirty] }
+}
+
+// Place pen `id` (already at its new rectangle in `pens`), with the pens in
+// `moving` (its sub-groups) and the sounds in `carried` coming along. `tree`
+// is the grouping before; `dots` the sound positions now. Returns the new
+// pens and dots, the group it joined, what else changed, and a problem if it
+// can't be done without changing some other sound's or group's membership.
+export function place({ id, pens, moving, carried, tree, dots, ptr, pad, gap, margin, sep }) {
+  const M = pens[id]
+  const others = Object.keys(pens).filter((q) => !moving.includes(q))
+  const target = pickTarget(M, others, pens, ptr)
+  const parent = { ...tree.parent, [id]: target }
+  const pinned = new Set(moving)
+  for (let q = target; q; q = parent[q]) pinned.add(q)
+
+  const r = resolve(pens, parent, { pad, gap, pinned, dirty: [id], origin: centre(M) })
+  const home = tree.dotPen
+  const moved = {}
+  for (const [d, p] of Object.entries(dots)) {
+    const s = !carried.has(d) && home[d] && r.shift[home[d]]
+    moved[d] = s && (s.dx || s.dy) ? { x: p.x + s.dx, y: p.y + s.dy } : p
+  }
+  const active = r.dirty.map((q) => r.pens[q])
+  const settled = settle(moved, r.pens, home, { margin, sep, active, fixed: carried })
+
+  const t = computeTree(settled.dots, r.pens)
+  const ids = Object.keys(r.pens)
+  let problem = null
+  if (ids.some((a) => ids.some((b) => a < b && relation(r.pens[a], r.pens[b]) === 'overlap')) ||
+      ids.some((q) => (t.parent[q] ?? null) !== (parent[q] ?? null)))
+    problem = 'Couldn’t make room for the group there: try dropping it somewhere with more space'
+  else if (settled.stuck.length || Object.keys(dots).some((d) => (t.dotPen[d] ?? null) !== (home[d] ?? null)))
+    problem = 'No room for the sounds around it there: try somewhere with more space'
+
+  return {
+    pens: r.pens, dots: settled.dots, target, problem, shift: r.shift,
+    changed: r.dirty.filter((q) => q !== id),
+  }
+}

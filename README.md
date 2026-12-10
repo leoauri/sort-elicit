@@ -15,8 +15,14 @@ both. Override with `npm run dev -- /path/to/audio --out /path/to/results --labe
 
 ## Rules the interface enforces
 
-**Sorting.** A sound belongs to the smallest outline around it. Outlines may be nested but must not partly overlap
-(drawing or dropping one that would is refused). A group may hold sounds, sub-groups, or both. To continue, every
+**Sorting.** Groups are rectangles, drawn by dragging on empty space. A sound belongs to the smallest rectangle around
+it. Rectangles may be nested but never partly overlap. Only dragging a sound changes its group: a new rectangle starts
+empty and pushes the sounds under it out (into the group they were in), and a dragged rectangle sweeps sounds out of its
+way; while it is being drawn or dragged, the sounds it pushed head back to their spots (going round it) once it no
+longer covers them. A rectangle dropped or drawn onto other groups joins the innermost one it lands on (under the
+pointer, else the one it covers most); otherwise it joins the smallest group it lies inside. Its new parent grows to
+hold it (and the groups around that with it), and groups in the way are pushed aside with everything in them. A drop
+that can't be done without changing some other sound's or group's membership is undone. To continue, every
 sound must have been heard and be in a group, and at least one group must hold two or more sounds but not all of them.
 Groups of a single sound are allowed (meaningful inside larger groups), as are outer frames; only an arrangement that
 puts nothing together (every sound alone, with or without a frame around everything) is refused. Empty outlines are

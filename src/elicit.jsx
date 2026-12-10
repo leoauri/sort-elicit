@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'preact/hooks'
-import { bbox, polyArea, polyPath } from './geometry.js'
+import { bbox, corners, rectArea } from './geometry.js'
 import { penFill, penSolid, penStroke } from './colors.js'
 
 export function ElicitStage({ state, update, tree, play, playAll, playing, log, onBack, onFinish }) {
@@ -143,10 +143,10 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, canSki
 
 function MiniMap({ state, tree, focus }) {
   const pens = useMemo(
-    () => Object.keys(state.pens).filter(tree.live).sort((a, b) => polyArea(state.pens[b].points) - polyArea(state.pens[a].points)),
+    () => Object.keys(state.pens).filter(tree.live).sort((a, b) => rectArea(state.pens[b]) - rectArea(state.pens[a])),
     [state.pens, tree],
   )
-  const b = bbox([...Object.values(state.dots).map((d) => [d.x, d.y]), ...pens.flatMap((p) => state.pens[p].points)])
+  const b = bbox([...Object.values(state.dots).map((d) => [d.x, d.y]), ...pens.flatMap((p) => corners(state.pens[p]))])
   const pad = Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.04 + 10
   const s = Math.max(b.x1 - b.x0, b.y1 - b.y0) / 300
   const inFocus = new Set(focus.flatMap((g) => tree.groups[g].members))
@@ -158,7 +158,8 @@ function MiniMap({ state, tree, focus }) {
         const on = focusPens.includes(p)
         const h = state.pens[p].hue
         return (
-          <path key={p} d={polyPath(state.pens[p].points)} fill={on ? penFill(h) : 'none'}
+          <rect key={p} x={state.pens[p].x0} y={state.pens[p].y0} width={state.pens[p].x1 - state.pens[p].x0}
+            height={state.pens[p].y1 - state.pens[p].y0} rx={8 * s} fill={on ? penFill(h) : 'none'}
             stroke={on ? penStroke(h) : '#c8c8c8'} stroke-width={(on ? 2.5 : 1) * s}
             stroke-dasharray={restPens.includes(p) ? `${6 * s} ${4 * s}` : undefined} />
         )
