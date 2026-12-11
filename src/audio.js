@@ -8,7 +8,7 @@ export function createPlayer(onChange) {
   let token = 0
 
   const fetchRaw = (id) => {
-    if (!raw.has(id)) raw.set(id, fetch(`/audio/${id}`).then((r) => {
+    if (!raw.has(id)) raw.set(id, fetch(`audio/${id}`).then((r) => {
       if (!r.ok) throw new Error(`audio ${id}: ${r.status}`)
       return r.arrayBuffer()
     }))

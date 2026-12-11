@@ -74,7 +74,7 @@ function Session({ pid }) {
   const update = useCallback((fn) => setState((s) => ({ ...s, ...fn(s) })), [])
 
   useEffect(() => {
-    fetch(`/api/session/${pid}`)
+    fetch(`api/session/${pid}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`server said ${r.status}`))))
       .then(({ sounds, state }) => {
         setSounds(sounds)
@@ -94,10 +94,10 @@ function Session({ pid }) {
       const opts = { headers: { 'content-type': 'application/json' }, keepalive }
       try {
         setSaveStatus('saving')
-        const r = await fetch(`/api/session/${pid}`, { ...opts, method: 'PUT', body: JSON.stringify({ state: s, summary }) })
+        const r = await fetch(`api/session/${pid}`, { ...opts, method: 'PUT', body: JSON.stringify({ state: s, summary }) })
         if (!r.ok) throw new Error(r.status)
         if (events.length) {
-          const l = await fetch(`/api/log/${pid}`, { ...opts, method: 'POST', body: JSON.stringify(events) })
+          const l = await fetch(`api/log/${pid}`, { ...opts, method: 'POST', body: JSON.stringify(events) })
           if (!l.ok) throw new Error(l.status)
         }
         setSaveStatus('saved')

@@ -9,6 +9,25 @@ node server.js /path/to/audio --out /path/to/results   # add --labels to show fi
 # participants open http://localhost:8080/?p=<participant-id>
 ```
 
+Several experiments from one server, each under its own sub-path:
+
+```sh
+node server.js --config experiments.json --port 8080 [--host 127.0.0.1]
+# participants open http://localhost:8080/<experiment>/?p=<participant-id>
+```
+
+```json
+{
+  "test":        { "audio": "test/audio",  "out": "test/results" },
+  "experiment1": { "audio": "exp1/audio",  "out": "exp1/results", "labels": true }
+}
+```
+
+Relative paths are resolved against the config file's directory. Names may use letters, digits, `-` and `_`. The file
+is re-read when it changes, so experiments can be added or removed without a restart; an experiment whose audio can't
+be read is left out (see the log), and a config that doesn't parse leaves the previous one in force. Unknown paths,
+including `/`, give 404, so experiment names aren't listed anywhere.
+
 Development: `npm run dev` starts the backend (audio from `val/audio`, results to `val/results`, restarted when
 `server.js` changes) and Vite, which proxies `/api` and `/audio` to it; open http://localhost:5173/?p=test. Ctrl-C stops
 both. Override with `npm run dev -- /path/to/audio --out /path/to/results --labels --port 8081`.
