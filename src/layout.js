@@ -1,6 +1,7 @@
-// Placing a group that was dropped or drawn: it goes into a group it lands
-// on, which grows to hold it, and groups in the way are pushed aside with
-// everything in them. Sounds only ever change group by being dragged, so
+// Placing a group that was dropped or drawn: a dropped group goes into a
+// group it lands on, which grows to hold it; a drawn or resized group takes in
+// the groups it runs into instead (see engulf). Groups in the way are pushed
+// aside with everything in them. Sounds only ever change group by being dragged, so
 // sounds the moved outlines cover are pushed out afterwards (see push.js).
 
 import { grow, inRect, intersectionArea, moveRect, rectArea, relation, union, within } from './geometry.js'
@@ -24,6 +25,18 @@ export function pickTarget(M, ids, pens, ptr) {
     return hit.sort((a, b) => intersectionArea(M, pens[b]) - intersectionArea(M, pens[a]) || bySize(a, b))[0]
   }
   return ids.filter((q) => relation(M, pens[q]) === 'inside').sort(bySize)[0] ?? null
+}
+
+// The groups that rectangle r, drawn or resized among the sub-groups of
+// `parent` (null for the top level), takes in: every one of those it overlaps
+// or covers, sub-groups and all. Returns them and r grown to hold them with
+// `pad` to spare. `self` (the group being resized) is left out.
+export function engulf(r, parent, treeParent, pens, pad, self = null) {
+  const taken = Object.keys(pens).filter((q) => q !== self && (treeParent[q] ?? null) === parent &&
+    ['overlap', 'contains'].includes(relation(r, pens[q])))
+  let rect = r
+  for (const q of taken) rect = union(rect, grow(pens[q], pad))
+  return { taken, rect: { ...r, ...rect } }
 }
 
 // Make the rectangles agree with `parent` again after the pens in `dirty`
@@ -90,13 +103,16 @@ export function resolve(pens, parent, { pad, gap, pinned, dirty, origin, maxIter
 // is the grouping before; `dots` the sound positions now. Returns the new
 // pens and dots, the group it joined, what else changed, and a problem if it
 // can't be done without changing some other sound's or group's membership.
-// With `keepParent` (a resized group) it stays in the group it was in.
-export function place({ id, pens, moving, carried, tree, dots, ptr, pad, gap, margin, sep, keepParent = false }) {
+// `join` gives the group it goes into (a drawn or resized group), else it is
+// picked by where it was dropped. The groups in `taken` become its sub-groups
+// (it already holds them) and stay where they are.
+export function place({ id, pens, moving, carried, tree, dots, ptr, pad, gap, margin, sep, join, taken = [] }) {
   const M = pens[id]
   const others = Object.keys(pens).filter((q) => !moving.includes(q))
-  const target = keepParent ? tree.parent[id] ?? null : pickTarget(M, others, pens, ptr)
+  const target = join !== undefined ? join : pickTarget(M, others, pens, ptr)
   const parent = { ...tree.parent, [id]: target }
-  const pinned = new Set(moving)
+  for (const q of taken) parent[q] = id
+  const pinned = new Set([...moving, ...taken])
   for (let q = target; q; q = parent[q]) pinned.add(q)
 
   const r = resolve(pens, parent, { pad, gap, pinned, dirty: [id], origin: centre(M) })

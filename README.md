@@ -19,9 +19,11 @@ both. Override with `npm run dev -- /path/to/audio --out /path/to/results --labe
 it. Rectangles may be nested but never partly overlap. Only dragging a sound changes its group: a new rectangle starts
 empty and pushes the sounds under it out (into the group they were in), and a dragged rectangle sweeps sounds out of its
 way; while it is being drawn or dragged, the sounds it pushed head back to their spots (going round it) once it no
-longer covers them. A rectangle dropped or drawn onto other groups joins the innermost one it lands on (under the
-pointer, else the one it covers most); otherwise it joins the smallest group it lies inside. Its new parent grows to
-hold it (and the groups around that with it), and groups in the way are pushed aside with everything in them. A drop
+longer covers them. A rectangle that is drawn goes into the group it was started in; a drawn or resized rectangle that
+runs into groups beside it (overlapping or covering them) takes them in, sub-groups and all, growing to hold them, so
+drawing round groups groups them. A rectangle dragged onto other groups joins the innermost one it lands on (under the
+pointer, else the one it covers most); otherwise it joins the smallest group it lies inside. Its parent grows to hold it
+(and the groups around that with it), and groups in the way are pushed aside with everything in them. A drop
 that can't be done without changing some other sound's or group's membership is undone. To continue, every
 sound must have been heard and be in a group, and at least one group must hold two or more sounds but not all of them.
 Groups of a single sound are allowed (meaningful inside larger groups), as are outer frames; only an arrangement that

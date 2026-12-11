@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { bbox, cornerFit, corners, edgeDist, inRect, roundedEdgeDist, clearOf, grow, moveRect, rectArea, rectOf, segmentHits } from './geometry.js'
 import { computeTree, sortIssues } from './model.js'
 import { homeOf, nearestSpot, settle } from './push.js'
-import { place } from './layout.js'
+import { engulf, place } from './layout.js'
 import { penFill, penStroke } from './colors.js'
 
 const CLICK_SLOP = 4 // px of movement before a press counts as a drag
@@ -248,19 +248,27 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const w = toWorld(view, p)
     const s = stateRef.current
     const t = computeTree(s.dots, s.pens)
-    ix.current = { kind: 'draw', start: w, end: w, startPens: s.pens, tree: t }
+    // It goes into the group it was started in, and takes in the groups there
+    // that it runs into.
+    ix.current = { kind: 'draw', start: w, end: w, startPens: s.pens, tree: t, parent: homeOf(...w, s.pens), taken: [] }
     beginDrift(t.dotPen, new Set())
   }
 
+  // The outline drawn from the start to `end`, grown round the groups it runs
+  // into (see layout.engulf).
+  const drawnRect = (I, end) => engulf(rectOf(...I.start, ...end), I.parent, I.tree.parent, I.startPens, PAD / view.k)
+
   // Grow the outline being drawn towards `end` in small steps, pushing the
-  // sounds it covers aside as it goes.
+  // sounds it covers aside as it goes (but not the groups it takes in).
   function drawTo(I, end) {
     const G = drift.current
     const k = view.k
     const n = Math.max(1, Math.ceil((Math.hypot(end[0] - I.end[0], end[1] - I.end[1]) * k) / STEP))
     let dots = G.dots, r
     for (let i = 1; i <= n; i++) {
-      r = rectOf(...I.start, I.end[0] + ((end[0] - I.end[0]) * i) / n, I.end[1] + ((end[1] - I.end[1]) * i) / n)
+      const e = drawnRect(I, [I.end[0] + ((end[0] - I.end[0]) * i) / n, I.end[1] + ((end[1] - I.end[1]) * i) / n])
+      r = e.rect
+      I.taken = e.taken
       const pens = { ...I.startPens, ' draft': r }
       dots = settle(dots, pens, G.home, { margin: MARGIN / k, sep: SEP / k, active: [r] }).dots
       G.pens = pens
@@ -347,7 +355,8 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
   }
 
   // Resize the group by moving its grabbed sides to (dx, dy) from where they
-  // started, in small steps, pushing sounds out of its way as it grows. It
+  // started, in small steps, pushing sounds out of its way as it grows. Groups
+  // beside it that it runs into are taken in, and it grows round them. It
   // stops shrinking where it would displace anything inside.
   function resizePen(I, dx, dy) {
     const k = view.k, G = drift.current, r0 = I.startPens[I.id], min = MIN_PEN / k, L = I.limit
@@ -363,7 +372,10 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const n = Math.max(1, Math.ceil((Math.hypot(dx - at.dx, dy - at.dy) * k) / STEP))
     let pens = G.pens, dots = G.dots
     for (let i = 1; i <= n; i++) {
-      pens = { ...I.startPens, [I.id]: rectAt(at.dx + ((dx - at.dx) * i) / n, at.dy + ((dy - at.dy) * i) / n) }
+      const e = engulf(rectAt(at.dx + ((dx - at.dx) * i) / n, at.dy + ((dy - at.dy) * i) / n),
+        I.tree.parent[I.id] ?? null, I.tree.parent, I.startPens, PAD / k, I.id)
+      I.taken = e.taken
+      pens = { ...I.startPens, [I.id]: e.rect }
       dots = settle(dots, pens, I.tree.dotPen, { margin: MARGIN / k, sep: SEP / k, active: [pens[I.id]] }).dots
     }
     I.at = { dx, dy }
@@ -395,14 +407,15 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     update(() => ({ pens, dots }))
   }
 
-  // Place a dropped or drawn group with layout.place (it joins a group it
-  // lands on, which grows; groups in the way are pushed aside). Sounds that
-  // moved with a pushed group keep heading for their spots within it.
-  function placePen(I, id, pens, moving, carried, ptr) {
+  // Place a dropped, drawn or resized group with layout.place (a dropped one
+  // joins a group it lands on, which grows; a drawn or resized one goes into
+  // `join` and takes in `taken`; groups in the way are pushed aside). Sounds
+  // that moved with a pushed group keep heading for their spots within it.
+  function placePen(I, id, pens, moving, carried, ptr, join, taken) {
     const G = drift.current
     const k = view.k
     const res = place({
-      id, pens, moving, carried, tree: I.tree, dots: G.dots, ptr, keepParent: !!I.sides,
+      id, pens, moving, carried, tree: I.tree, dots: G.dots, ptr, join, taken,
       pad: PAD / k, gap: GAP / k, margin: MARGIN / k, sep: SEP / k,
     })
     if (res.problem) return res
@@ -416,7 +429,9 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
   }
 
   function dropPen(I) {
-    const res = placePen(I, I.id, drift.current.pens, I.moving, I.carried, I.ptr)
+    const res = I.sides
+      ? placePen(I, I.id, drift.current.pens, I.moving, I.carried, I.ptr, I.tree.parent[I.id] ?? null, I.taken ?? [])
+      : placePen(I, I.id, drift.current.pens, I.moving, I.carried, I.ptr)
     if (res.problem) {
       revertPen(I)
       say(res.problem)
@@ -428,7 +443,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       (dots[d].x !== I.startDots[d].x || dots[d].y !== I.startDots[d].y))
     if (I.sides) {
       const { x0, y0, x1, y1 } = I.startPens[I.id], to = pens[I.id]
-      log('resize-group', { group: I.id, from: { x0, y0, x1, y1 }, to: { x0: to.x0, y0: to.y0, x1: to.x1, y1: to.y1 }, changed: res.changed, pushed })
+      log('resize-group', { group: I.id, from: { x0, y0, x1, y1 }, to: { x0: to.x0, y0: to.y0, x1: to.x1, y1: to.y1 }, taken: I.taken ?? [], changed: res.changed, pushed })
     } else log('move-group', { group: I.id, dx: I.dx, dy: I.dy, parent: res.target, changed: res.changed, pushed })
   }
 
@@ -505,23 +520,24 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     }
   }
 
-  // A new group starts empty: sounds under it have been pushed out as it was
-  // drawn. Drawn over other groups, it joins one of them like a dropped group.
-  // If it is refused, the sounds wander back.
+  // A new group holds no sounds of its own: sounds under it have been pushed
+  // out as it was drawn. It goes into the group it was started in and takes in
+  // the groups there that it runs into. If it is refused, the sounds wander
+  // back.
   function finishDraw(I) {
-    const r = rectOf(...I.start, ...I.end)
-    const G = drift.current
+    const drawn = rectOf(...I.start, ...I.end)
     const refuse = (msg) => { endDrift(I.startPens, []); if (msg) say(msg) }
-    if ((r.x1 - r.x0) * view.k < MIN_PEN || (r.y1 - r.y0) * view.k < MIN_PEN) return refuse()
+    if ((drawn.x1 - drawn.x0) * view.k < MIN_PEN || (drawn.y1 - drawn.y0) * view.k < MIN_PEN) return refuse()
+    const { rect: r, taken } = drawnRect(I, I.end)
     const s = stateRef.current
     const id = 'g' + Math.random().toString(36).slice(2, 8)
     const hue = Math.round((s.hueBase + s.penCount * 137.508) % 360)
-    const res = placePen(I, id, { ...I.startPens, [id]: { ...r, hue } }, [id], new Set(), { x: I.end[0], y: I.end[1] })
+    const res = placePen(I, id, { ...I.startPens, [id]: { ...r, hue } }, [id], new Set(), { x: I.end[0], y: I.end[1] }, I.parent, taken)
     if (res.problem) return refuse(res.problem)
     const { pens, dots } = res
     update(() => ({ pens, dots, penCount: s.penCount + 1 }))
     const pushed = Object.keys(dots).filter((d) => dots[d].x !== s.dots[d].x || dots[d].y !== s.dots[d].y)
-    log('create-group', { group: id, rect: pens[id], parent: res.target, changed: res.changed, pushed })
+    log('create-group', { group: id, rect: pens[id], parent: res.target, taken, changed: res.changed, pushed })
   }
 
   function deletePen(id) {
@@ -662,7 +678,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       </svg>
 
       <div class="help">
-        <b>Click</b> a sound to hear it · <b>drag</b> on empty space to draw a group (inside a group for a sub-group) ·
+        <b>Click</b> a sound to hear it · <b>drag</b> on empty space to draw a group (inside a group for a sub-group; round groups to group them) ·
         <b>drag sounds</b> into groups · <b>drag a group</b> by its tab or edge, into another group to nest it (<b>alt+drag</b> an edge or corner to resize) ·
         <b>pinch / scroll</b> to zoom and pan (or hold space and drag)
       </div>
