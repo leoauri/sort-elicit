@@ -19,15 +19,12 @@ button:disabled { opacity: 0.45; cursor: default; }
 button.primary { background: #2a2a2a; color: white; border-color: #2a2a2a; }
 
 .shell { display: flex; flex-direction: column; height: 100%; }
-.shell > header {
-  display: flex; align-items: center; gap: 24px;
-  padding: 10px 20px; background: white; border-bottom: 1px solid #e4e2dd;
+.save-error {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10;
+  max-width: calc(100% - 24px); padding: 6px 14px; border-radius: 16px;
+  background: #b3261e; color: white; font-size: 14px; font-weight: 600;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.2); pointer-events: none;
 }
-.shell > header h1 { font-size: 16px; margin: 0; }
-.steps { display: flex; gap: 18px; list-style: none; margin: 0; padding: 0; color: #999; }
-.steps .on { color: #222; font-weight: 600; }
-.save { margin-left: auto; font-size: 13px; color: #999; }
-.save.error { color: #b3261e; font-weight: 600; }
 
 .message { margin: 12vh auto; max-width: 520px; text-align: center; }
 .message .row { display: flex; gap: 12px; justify-content: center; margin-top: 24px; }

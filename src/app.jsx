@@ -165,16 +165,7 @@ function Session({ pid }) {
 
   return (
     <div class="shell">
-      <header>
-        <h1>Sort &amp; describe</h1>
-        <ol class="steps">
-          <li class={state.stage === 'sort' ? 'on' : ''}>1. Group the sounds</li>
-          <li class={state.stage === 'elicit' ? 'on' : ''}>2. Describe the differences</li>
-        </ol>
-        <span class={`save ${saveStatus}`}>
-          {{ saved: 'Saved', pending: '…', saving: 'Saving…', error: 'Not saved: check connection' }[saveStatus]}
-        </span>
-      </header>
+      {saveStatus === 'error' && <div class="save-error">Not saved: check connection</div>}
       {state.stage === 'sort' && <SortStage {...common} onContinue={toElicit} />}
       {state.stage === 'elicit' && <ElicitStage {...common} onBack={toSort} onFinish={finish} />}
       {state.stage === 'done' && (
