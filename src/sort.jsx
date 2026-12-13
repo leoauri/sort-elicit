@@ -34,7 +34,6 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
   const space = useRef(false)
   const [draft, setDraft] = useState(null)
   const [flash, setFlash] = useState(null)
-  const [hl, setHl] = useState(null)
   const stateRef = useRef(state)
   stateRef.current = state
   // Sounds pushed aside by a group being drawn or dragged, and where they
@@ -582,8 +581,6 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     [state.pens],
   )
   const names = useMemo(() => Object.fromEntries(sounds.map((s) => [s.id, s.name])), [sounds])
-  const hlDots = new Set(hl?.dots ?? [])
-  const hlPens = new Set(hl?.pens ?? [])
   const played = new Set(state.played)
   const k = view.k
   // Sounds have a fixed size on screen, so when zoomed out they shrink to
@@ -623,7 +620,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
             const box = { x: p.x0, y: p.y0, width: p.x1 - p.x0, height: p.y1 - p.y0, rx: penRadius[id] }
             const empty = !tree.live(id)
             return (
-              <g key={id} class={`pen ${hlPens.has(id) ? 'hl' : ''}`}>
+              <g key={id} class={`pen`}>
                 <rect {...box} fill={penFill(p.hue)} stroke={penStroke(p.hue)} stroke-width={2 / k}
                   stroke-dasharray={empty ? `${6 / k} ${4 / k}` : undefined} class="pen-body" />
                 <rect {...box} class="pen-edge" stroke-width={(2 * EDGE_GRAB) / k} onPointerDown={onPenDown(id)}
@@ -640,7 +637,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
             const { x, y } = sz
             return (
               <g key={id} transform={`translate(${x},${y}) scale(${sz.s / k})`}
-                class={`dot ${played.has(id) ? 'played' : ''} ${playing === id ? 'playing' : ''} ${hlDots.has(id) ? 'hl' : ''}`}
+                class={`dot ${played.has(id) ? 'played' : ''} ${playing === id ? 'playing' : ''}`}
                 onPointerDown={onDotDown(id)}>
                 <circle r={14} class="hit" />
                 <circle r={playing === id ? 9 : 7} class="mark" />
@@ -684,22 +681,14 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       </div>
       {flash && <div class="flash" key={flash.t}>{flash.text}</div>}
 
-      <footer>
-        <div class="tools">
-          <button onClick={fit}>Show all</button>
-          <button onClick={() => { const r = svgRef.current.getBoundingClientRect(); setView((v) => zoomAt(v, r.width / 2, r.height / 2, 1 / 1.4)) }}>−</button>
-          <button onClick={() => { const r = svgRef.current.getBoundingClientRect(); setView((v) => zoomAt(v, r.width / 2, r.height / 2, 1.4)) }}>+</button>
-        </div>
-        <ul class="issues">
-          {issues.map((i) => (
-            <li key={i.text} onMouseEnter={() => setHl(i)} onMouseLeave={() => setHl(null)}>{i.text}</li>
-          ))}
-          {!issues.length && <li class="ok">All sounds are grouped.</li>}
-        </ul>
-        <button class="primary" disabled={issues.length > 0} onClick={onContinue}>
-          Continue to describing →
-        </button>
-      </footer>
+      <button class="fab fit" onClick={fit} title="Show all" aria-label="Show all">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+        </svg>
+      </button>
+      <button class={`primary continue ${issues.length ? '' : 'ready'}`} disabled={issues.length > 0} onClick={onContinue}>
+        Continue to describing →
+      </button>
     </div>
   )
 }
