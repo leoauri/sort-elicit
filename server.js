@@ -100,10 +100,21 @@ function wavIsFlacable(file) {
   }
 }
 
-function flacFor(abs) {
+// The cache file for a WAV, or null if it isn't one FLAC holds exactly.
+// Remembered per file until its size or modification time changes, so
+// checking a whole experiment costs one stat per sound.
+const flacTargets = new Map() // abs -> { stamp, out }
+function flacTarget(abs) {
+  if (path.extname(abs).toLowerCase() !== '.wav') return null
   const st = fs.statSync(abs)
-  const key = crypto.createHash('sha1').update(`${abs}\0${st.size}\0${st.mtimeMs}`).digest('hex')
-  return path.join(flacDir, `${key}.flac`)
+  const stamp = `${st.size}\0${st.mtimeMs}`
+  let t = flacTargets.get(abs)
+  if (t?.stamp !== stamp) {
+    const key = crypto.createHash('sha1').update(`${abs}\0${stamp}`).digest('hex')
+    t = { stamp, out: wavIsFlacable(abs) ? path.join(flacDir, `${key}.flac`) : null }
+    flacTargets.set(abs, t)
+  }
+  return t.out
 }
 
 function runFfmpeg(abs, out) {
@@ -170,16 +181,20 @@ function convert(abs, out, urgent = false) {
 // now) and is smaller, else the original.
 async function audioFile(abs) {
   const original = { file: abs, type: AUDIO_TYPES[path.extname(abs).toLowerCase()] }
-  if (path.extname(abs).toLowerCase() !== '.wav' || !wavIsFlacable(abs)) return original
-  const out = flacFor(abs)
+  const out = flacTarget(abs)
+  if (!out) return original
   if (!(await convert(abs, out, true))) return original
   return fs.statSync(out).size < fs.statSync(abs).size ? { file: out, type: 'audio/flac' } : original
 }
 
+// Queue every WAV of an experiment that has no up-to-date FLAC. Run when the
+// experiment loads and whenever a session is opened, so replaced WAVs are
+// converted before anyone asks for them.
 function prepareFlacs(exp) {
   for (const s of exp.byId.values()) {
     try {
-      if (path.extname(s.abs).toLowerCase() === '.wav' && wavIsFlacable(s.abs)) convert(s.abs, flacFor(s.abs))
+      const out = flacTarget(s.abs)
+      if (out) convert(s.abs, out)
     } catch (e) {
       console.error(`${s.abs}: ${e.message}`)
     }
@@ -348,6 +363,7 @@ async function handle(req, res) {
     const pid = parts[2]
     if (parts[1] === 'session' && parts.length === 3 && PID.test(pid)) {
       if (req.method === 'GET') {
+        prepareFlacs(exp)
         let saved = null
         if (fs.existsSync(sessionFile(pid))) saved = JSON.parse(fs.readFileSync(sessionFile(pid), 'utf8')).state
         return send(res, 200, { sounds: exp.publicSounds, state: saved })

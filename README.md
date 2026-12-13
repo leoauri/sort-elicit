@@ -29,7 +29,8 @@ be read is left out (see the log), and a config that doesn't parse leaves the pr
 including `/`, give 404, so experiment names aren't listed anywhere.
 
 WAVs need no preparing: with `ffmpeg` on the PATH, the server converts integer-PCM WAVs (8, 16 or 24 bit) to FLAC, which
-is lossless and about half the size. It does this in the background at startup and again when a WAV changes. The FLACs
+is lossless and about half the size. It does this in the background when an experiment is loaded, and checks again whenever a
+participant opens a session, so a replaced WAV is converted before it is asked for. The FLACs
 are cached in `.cache/flac`, which can be deleted at any time. Float WAVs, and every WAV when ffmpeg is missing, are sent
 as they are.
 
