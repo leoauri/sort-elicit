@@ -81,6 +81,8 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
   // or in the second if the first already has text.
   const boxes = [useRef(null), useRef(null)]
   useEffect(() => {
+    // Not on touch screens: the keyboard would cover the sounds before they are heard.
+    if (matchMedia('(pointer: coarse)').matches) return
     const i = [L, R].findIndex((p) => !texts[p].trim())
     if (i >= 0) boxes[i].current?.focus()
   }, [])
@@ -116,7 +118,6 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
             style={{ '--c': penStroke(state.pens[G[p].pen].hue), '--bg': penSolid(state.pens[G[p].pen].hue) }}>
             <header>
               <span class="swatch" />
-              <h3>{i === 0 ? 'Left' : 'Right'}{G[p].rest ? ': the other sounds in this group' : ' group'}</h3>
               <span class="count">{G[p].members.length} sound{G[p].members.length > 1 ? 's' : ''}</span>
               {changed(p) && <span class="badge">changed</span>}
               <button onMouseDown={keepFocus} onClick={() => playAll(G[p].members, p)}>▶ Play all</button>
@@ -129,7 +130,7 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
               ))}
             </div>
             <label>
-              Compared with the {i === 0 ? 'right' : 'left'} group, this group is more…
+              This group is more…
               <textarea
                 ref={boxes[i]}
                 rows={4}
@@ -149,7 +150,7 @@ function Pair({ pairKey, state, tree, play, playAll, playing, save, skip, setDra
         ))}
       </div>
       <div class="actions">
-        <span class="spacer" />
+        <span class="spacer skip-note">{canSkip ? 'Skipped pairs come back later.' : ''}</span>
         <button onClick={skip} disabled={!canSkip} title={canSkip ? 'This pair will come back later' : 'This is the last pair left'}>
           Skip for now
         </button>

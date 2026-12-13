@@ -94,7 +94,6 @@ button.continue.ready { opacity: 1; transform: none; pointer-events: auto; }
 .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .sides section { background: white; border: 2px solid var(--c); border-radius: 12px; padding: 14px; }
 .sides header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-.sides h3 { margin: 0; font-size: 15px; }
 .swatch { width: 16px; height: 16px; border-radius: 50%; background: var(--c); }
 .count { color: #888; font-size: 13px; }
 .badge { background: #fff4d6; color: #8a6200; font-size: 12px; padding: 1px 8px; border-radius: 10px; }
@@ -108,3 +107,30 @@ button.continue.ready { opacity: 1; transform: none; pointer-events: auto; }
 .actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 .spacer { flex: 1; }
 .sides section.rest { border-style: dashed; }
+
+/* elicitation on narrow screens: one column */
+.skip-note { color: #888; font-size: 13px; }
+@media (pointer: fine) { .skip-note { visibility: hidden; } }
+@media (max-width: 700px) {
+  .elicit { padding: 12px 12px 0; }
+  .progress { flex-wrap: wrap; gap: 8px 12px; }
+  .progress .bar { flex: 1 0 100%; order: -1; }
+  .progress span { flex: 1; }
+  .context { flex-direction: column; align-items: stretch; gap: 8px; }
+  .context p { margin: 0; }
+  .minimap { width: 100%; height: auto; aspect-ratio: 16 / 9; max-height: 30vh; }
+  .sides { grid-template-columns: 1fr; gap: 12px; }
+  .sides section { padding: 12px; }
+  .swatch, .count, .badge { flex: none; }
+  .sides header button { white-space: nowrap; }
+  .sides textarea { font-size: 16px; }
+  .members button { width: 44px; height: 44px; font-size: 15px; }
+  .actions {
+    position: sticky; bottom: 0; flex-wrap: wrap; justify-content: flex-end; margin: 12px -12px 0;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: #f6f5f2; border-top: 1px solid #e4e2dd;
+  }
+  .actions button { padding: 10px 16px; }
+  .skip-note { flex: 1 0 100%; }
+}
+@media (max-width: 700px) and (pointer: fine) { .skip-note { display: none; } }
