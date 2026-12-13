@@ -1,5 +1,6 @@
 * { box-sizing: border-box; }
 html, body, #app { height: 100%; margin: 0; }
+html, body { overscroll-behavior: none; }
 body {
   font: 15px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
   color: #222;

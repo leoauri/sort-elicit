@@ -132,6 +132,10 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       if (e.code === 'Escape' && ix.current?.kind === 'draw') { ix.current = null; cancelDraw() }
     }
     svg.addEventListener('wheel', onWheel, { passive: false })
+    // Safari's edge swipe for back/forward ignores touch-action; refusing the
+    // touch outright keeps it from taking over a drag. Pointer events still come.
+    const onTouch = (e) => e.preventDefault()
+    svg.addEventListener('touchstart', onTouch, { passive: false })
     const stopDrift = () => cancelAnimationFrame(raf.current)
     svg.addEventListener('gesturestart', onGStart)
     svg.addEventListener('gesturechange', onGChange)
@@ -139,6 +143,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     window.addEventListener('keyup', onKey)
     return () => {
       svg.removeEventListener('wheel', onWheel)
+      svg.removeEventListener('touchstart', onTouch)
       svg.removeEventListener('gesturestart', onGStart)
       svg.removeEventListener('gesturechange', onGChange)
       window.removeEventListener('keydown', onKey)
@@ -147,7 +152,19 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     }
   }, [])
 
+  // Drop the gesture in progress: whatever it changed is put back.
+  function abort() {
+    const I = ix.current
+    ix.current = null
+    if (I?.kind === 'draw') cancelDraw()
+    if (I?.kind === 'pen') I.moved ? revertPen(I) : endDrift(I.startPens, [])
+  }
+
   function capture(e) {
+    // A first finger down means no other is: pointers still listed were lost
+    // without an up or cancel (e.g. to a system gesture) and would otherwise
+    // turn this touch into a pinch.
+    if (e.isPrimary && pointers.current.size) { abort(); pointers.current.clear() }
     svgRef.current.setPointerCapture(e.pointerId)
     pointers.current.set(e.pointerId, local(e))
   }
@@ -536,12 +553,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       if (pointers.current.size === 0) ix.current = null
       return
     }
-    if (e.type === 'pointercancel') {
-      if (I.kind === 'draw') cancelDraw()
-      if (I.kind === 'pen') I.moved ? revertPen(I) : endDrift(I.startPens, [])
-      ix.current = null
-      return
-    }
+    if (e.type !== 'pointerup') return abort() // cancelled, or capture lost
     ix.current = null
 
     if (I.kind === 'dot') {
@@ -665,6 +677,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={onUp}
+        onLostPointerCapture={onUp}
         onContextMenu={(e) => e.preventDefault()}
       >
         <g transform={`translate(${view.x},${view.y}) scale(${k})`}>
