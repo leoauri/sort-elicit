@@ -7,18 +7,37 @@ export function createPlayer(onChange) {
   const sources = new Set() // every source started and not yet ended
   let token = 0
 
-  const fetchRaw = (id) => {
-    if (!raw.has(id)) raw.set(id, fetch(`audio/${id}`).then((r) => {
-      if (!r.ok) throw new Error(`audio ${id}: ${r.status}`)
-      return r.arrayBuffer()
-    }))
-    return raw.get(id)
+  // A context made before any user gesture starts suspended, but it can
+  // already decode; playOne resumes it on the first click.
+  const getCtx = () => {
+    if (!ctx) {
+      // iOS mutes Web Audio with the ring/silent switch unless the page
+      // declares itself a playback app (Safari 17+; ignored elsewhere).
+      if (navigator.audioSession) navigator.audioSession.type = 'playback'
+      ctx = new AudioContext()
+    }
+    return ctx
   }
 
-  const decode = (id) => {
-    if (!decoded.has(id)) decoded.set(id, fetchRaw(id).then((b) => ctx.decodeAudioData(b.slice(0))))
-    return decoded.get(id)
+  // Cache a promise, but forget it if it fails so a later call retries.
+  const cached = (map, id, make) => {
+    if (!map.has(id)) {
+      const p = make()
+      map.set(id, p)
+      p.catch(() => { if (map.get(id) === p) map.delete(id) })
+    }
+    return map.get(id)
   }
+
+  const fetchRaw = (id) => cached(raw, id, () => fetch(`audio/${id}`).then((r) => {
+    if (!r.ok) throw new Error(`audio ${id}: ${r.status}`)
+    return r.arrayBuffer()
+  }))
+
+  // Decoded buffers are kept for the session, so every play after the
+  // first starts at once.
+  const decode = (id) => cached(decoded, id, () =>
+    fetchRaw(id).then((b) => getCtx().decodeAudioData(b.slice(0))))
 
   function stop() {
     token++
@@ -30,10 +49,7 @@ export function createPlayer(onChange) {
   }
 
   async function playOne(id, t) {
-    // iOS mutes Web Audio with the ring/silent switch unless the page
-    // declares itself a playback app (Safari 17+; ignored elsewhere).
-    if (!ctx && navigator.audioSession) navigator.audioSession.type = 'playback'
-    ctx ??= new AudioContext()
+    getCtx()
     if (ctx.state !== 'running') await ctx.resume()
     if (t !== token) return false
     const buf = await decode(id)
@@ -74,5 +90,8 @@ export function createPlayer(onChange) {
     if (t === token) onChange(null)
   }
 
-  return { play, playAll, stop, prefetch: (ids) => ids.forEach((id) => fetchRaw(id).catch(() => {})) }
+  // Fetch and decode everything up front.
+  const prefetch = (ids) => ids.forEach((id) => decode(id).catch((e) => console.warn(e)))
+
+  return { play, playAll, stop, prefetch }
 }
