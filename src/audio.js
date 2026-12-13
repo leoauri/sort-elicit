@@ -30,6 +30,9 @@ export function createPlayer(onChange) {
   }
 
   async function playOne(id, t) {
+    // iOS mutes Web Audio with the ring/silent switch unless the page
+    // declares itself a playback app (Safari 17+; ignored elsewhere).
+    if (!ctx && navigator.audioSession) navigator.audioSession.type = 'playback'
     ctx ??= new AudioContext()
     if (ctx.state !== 'running') await ctx.resume()
     if (t !== token) return false
