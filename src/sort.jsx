@@ -17,8 +17,20 @@ const CORNER = 8 // px: how rounded a group's corners are
 const DOT_ROOM = 12 // px from an outline a sound needs to be drawn at full size
 const DOT_MIN = 0.3 // smallest a sound is drawn, as a fraction of full size
 const LABEL_ROOM = 34 // px from an outline a sound needs to show its label
-const TAB_ROOM = { grip: 54, del: 70, shrink: 94 } // px of outline width each tab button needs
-const EDGE_GRAB = 10 // px from an outline that alt+drag takes hold of that side
+// Touch screens get larger targets.
+const COARSE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
+const HIT = COARSE ? 19 : 12 // px: radius that takes hold of a pen's grip or buttons
+const GRIP_R = COARSE ? 15 : 12 // px: drawn radius of the grip
+const BTN_R = COARSE ? 13 : 10 // px: drawn radius of the remove and shrink buttons
+// Along the top edge, from the top-left corner (where the grip sits): where
+// the remove and shrink buttons go, and the outline width each needs. The
+// grip and buttons sit the same gap apart, about wide enough on touch that
+// their tap areas don't overlap.
+const TAB_GAP = COARSE ? 12 : 6
+const TAB_X = { del: GRIP_R + TAB_GAP + BTN_R }
+TAB_X.shrink = TAB_X.del + 2 * BTN_R + TAB_GAP
+const TAB_ROOM = { del: TAB_X.del + 16, shrink: TAB_X.shrink + 16 }
+const EDGE_GRAB = COARSE ? 20 : 10 // px from an outline that a drag resizes that side
 const MIN_PEN = 24 // px: the smallest a group can be drawn or resized to
 const clampK = (k) => Math.min(40, Math.max(0.05, k))
 
@@ -29,7 +41,8 @@ const HINTS = [
   ['play', 'Click a sound to hear it'],
   ['draw', 'Drag to draw a pen'],
   ['group', 'Drag sounds into pens to group them'],
-  ['nest', 'Draw a pen around others or drag a pen into another to nest'],
+  ['resize', 'Drag a pen\u2019s edge to resize it'],
+  ['nest', 'Draw a pen around others or drag a pen by its handle into another to nest'],
 ]
 
 function zoomAt(v, sx, sy, f) {
@@ -317,7 +330,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const isDesc = (q) => { for (let p = q; p; p = tree.parent[p]) if (p === id) return true; return false }
     const s = stateRef.current
     const t = computeTree(s.dots, s.pens)
-    const sides = e.altKey && e.currentTarget.classList.contains('pen-edge') && sidesAt(s.pens[id], local(e))
+    const sides = e.currentTarget.classList.contains('pen-edge') && sidesAt(s.pens[id], local(e))
     if (sides) {
       // Resize: the group alone changes; sounds it sweeps over are pushed aside.
       ix.current = {
@@ -349,6 +362,12 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     }
     const sx = pick(wx, r.x0, r.x1), sy = pick(wy, r.y0, r.y1)
     if (sx === null && sy === null) return null
+    // The top-left corner holds the grip, so it does not resize: take the
+    // nearer of its two sides.
+    if (sx === 0 && sy === 0) {
+      if (Math.abs(wx - r.x0) < Math.abs(wy - r.y0)) return { x: 'x0', y: null }
+      return { x: null, y: 'y0' }
+    }
     return { x: sx === null ? null : sx ? 'x1' : 'x0', y: sy === null ? null : sy ? 'y1' : 'y0' }
   }
   const sideCursor = (sd) => (!sd ? '' : sd.x && sd.y ? ((sd.x === 'x0') === (sd.y === 'y0') ? 'nwse-resize' : 'nesw-resize') : sd.x ? 'ew-resize' : 'ns-resize')
@@ -456,6 +475,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       (dots[d].x !== I.startDots[d].x || dots[d].y !== I.startDots[d].y))
     if (I.sides ? I.taken?.length : res.target && res.target !== (I.tree.parent[I.id] ?? null)) did('nest')
     if (I.sides) {
+      did('resize')
       const { x0, y0, x1, y1 } = I.startPens[I.id], to = pens[I.id]
       log('resize-group', { group: I.id, from: { x0, y0, x1, y1 }, to: { x0: to.x0, y0: to.y0, x1: to.x1, y1: to.y1 }, taken: I.taken ?? [], changed: res.changed, pushed })
     } else log('move-group', { group: I.id, dx: I.dx, dy: I.dy, parent: res.target, changed: res.changed, pushed })
@@ -628,6 +648,14 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     return [id, { s, label: room >= LABEL_ROOM, ...at }]
   })), [soundIds, state.dots, state.pens, penRadius, k])
 
+  // A pen's grip or button gives way to any sound under its tap area (the
+  // grip stays while its pen is being dragged by it).
+  const clear = (x, y) => soundIds.every((d) => {
+    const z = dotSize[d]
+    return Math.hypot(z.x - x, z.y - y) * k >= HIT + 7 * z.s
+  })
+  const dragging = ix.current?.kind === 'pen' && !ix.current.sides ? ix.current.id : null
+
   return (
     <div class="sort">
       <svg
@@ -649,7 +677,9 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
                 <rect {...box} fill={penFill(p.hue)} stroke={penStroke(p.hue)} stroke-width={2 / k}
                   stroke-dasharray={empty ? `${6 / k} ${4 / k}` : undefined} class="pen-body" />
                 <rect {...box} class="pen-edge" stroke-width={(2 * EDGE_GRAB) / k} onPointerDown={onPenDown(id)}
-                  onPointerMove={(e) => { e.currentTarget.style.cursor = e.altKey ? sideCursor(sidesAt(p, local(e))) : '' }} />
+                  onPointerMove={(e) => { e.currentTarget.style.cursor = sideCursor(sidesAt(p, local(e))) }}>
+                  <title>Drag to resize this pen</title>
+                </rect>
               </g>
             )
           })}
@@ -674,21 +704,24 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
             const p = state.pens[id]
             const w = (p.x1 - p.x0) * k // buttons that would stick out past the outline are hidden
             return (
-              <g key={id} class="tab" transform={`translate(${p.x0 + 36 / k},${p.y0}) scale(${1 / k})`}>
-                {w >= TAB_ROOM.grip && <g onPointerDown={onPenDown(id)} class="grip">
-                  <rect x={-26} y={-11} width={34} height={22} rx={11} fill={penStroke(p.hue)} />
-                  <path d="M-17,-4h12M-17,0h12M-17,4h12" stroke="white" stroke-width={1.5} />
+              <g key={id} class="tab" transform={`translate(${p.x0},${p.y0}) scale(${1 / k})`}>
+                {(dragging === id || clear(p.x0, p.y0)) && <g onPointerDown={onPenDown(id)} class="grip">
+                  <circle r={HIT} class="hit" />
+                  <circle r={GRIP_R} fill={penStroke(p.hue)} />
+                  <path d="M-6,-4h12M-6,0h12M-6,4h12" transform={`scale(${GRIP_R / 12})`} stroke="white" stroke-width={1.5} />
                   <title>Drag to move this pen</title>
                 </g>}
-                {w >= TAB_ROOM.del && <g class="del" onPointerDown={(e) => { e.stopPropagation(); deletePen(id) }}>
-                  <circle cx={14} r={10} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
-                  <path d="M10,-4l8,8M18,-4l-8,8" stroke={penStroke(p.hue)} stroke-width={1.8} />
+                {w >= TAB_ROOM.del && clear(p.x0 + TAB_X.del / k, p.y0) && <g class="del" transform={`translate(${TAB_X.del},0)`} onPointerDown={(e) => { e.stopPropagation(); deletePen(id) }}>
+                  <circle r={HIT} class="hit" />
+                  <circle r={BTN_R} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
+                  <path d="M-4,-4l8,8M4,-4l-8,8" transform={`scale(${BTN_R / 10})`} stroke={penStroke(p.hue)} stroke-width={1.8} />
                   <title>Remove this pen (the sounds stay where they are)</title>
                 </g>}
-                {w >= TAB_ROOM.shrink && (tree.direct[id]?.length > 0 || Object.keys(state.pens).some((q) => tree.parent[q] === id)) && (
-                  <g class="shrink" onPointerDown={(e) => { e.stopPropagation(); shrinkPen(id) }}>
-                    <circle cx={38} r={10} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
-                    <path d="M32,-6l4,4m0,-3v3h-3M44,-6l-4,4m0,-3v3h3M32,6l4,-4m0,3v-3h-3M44,6l-4,-4m0,3v-3h3"
+                {w >= TAB_ROOM.shrink && clear(p.x0 + TAB_X.shrink / k, p.y0) && (tree.direct[id]?.length > 0 || Object.keys(state.pens).some((q) => tree.parent[q] === id)) && (
+                  <g class="shrink" transform={`translate(${TAB_X.shrink},0)`} onPointerDown={(e) => { e.stopPropagation(); shrinkPen(id) }}>
+                    <circle r={HIT} class="hit" />
+                    <circle r={BTN_R} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
+                    <path transform={`scale(${BTN_R / 10})`} d="M-6,-6l4,4m0,-3v3h-3M6,-6l-4,4m0,-3v3h3M-6,6l4,-4m0,3v-3h-3M6,6l-4,-4m0,3v-3h3"
                       fill="none" stroke={penStroke(p.hue)} stroke-width={1.4} stroke-linecap="round" stroke-linejoin="round" />
                     <title>Shrink this pen to fit what it holds</title>
                   </g>

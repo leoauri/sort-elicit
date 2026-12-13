@@ -48,6 +48,7 @@ button.primary { background: #2a2a2a; color: white; border-color: #2a2a2a; }
 .dot.playing .mark { fill: #111; stroke: #111; }
 .dot text { font-size: 11px; fill: #555; text-anchor: middle; pointer-events: none; }
 .tab .grip { cursor: grab; }
+.tab .hit { fill: transparent; }
 .tab .del, .tab .shrink { cursor: pointer; opacity: 0.55; }
 .tab .del:hover, .tab .shrink:hover { opacity: 1; }
 
