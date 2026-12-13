@@ -10,11 +10,16 @@
 //
 // Sounds are exposed under opaque ids (hash of the relative path), so file
 // names don't leak into the interface unless labels are on.
+//
+// Integer PCM WAVs are sent as FLAC (lossless, about half the size). The FLACs
+// are made with ffmpeg in the background and cached in .cache/flac; a changed
+// WAV is converted again. Without ffmpeg the WAVs are sent as they are.
 
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -60,6 +65,127 @@ function scan(dir, rel = '') {
   return out
 }
 
+// --- WAV -> FLAC -------------------------------------------------------------
+
+const flacDir = path.join(here, '.cache', 'flac')
+let ffmpegMissing = false
+const converting = new Map() // cache file -> Promise<boolean>
+const failed = new Set() // cache files ffmpeg could not make; their WAVs are sent
+const convertQueue = []
+let convertRunning = 0
+
+// Integer PCM of at most 24 bits, the WAVs FLAC holds exactly.
+function wavIsFlacable(file) {
+  const fd = fs.openSync(file, 'r')
+  try {
+    const b = Buffer.alloc(64 * 1024)
+    const n = fs.readSync(fd, b, 0, b.length, 0)
+    if (n < 12 || b.toString('ascii', 0, 4) !== 'RIFF' || b.toString('ascii', 8, 12) !== 'WAVE') return false
+    for (let o = 12; o + 8 <= n; ) {
+      const id = b.toString('ascii', o, o + 4)
+      const size = b.readUInt32LE(o + 4)
+      if (id === 'fmt ') {
+        if (o + 8 + 16 > n) return false
+        let format = b.readUInt16LE(o + 8)
+        const channels = b.readUInt16LE(o + 10)
+        const bits = b.readUInt16LE(o + 22)
+        if (format === 0xfffe && size >= 40 && o + 8 + 26 <= n) format = b.readUInt16LE(o + 32)
+        return format === 1 && [8, 16, 24].includes(bits) && channels >= 1 && channels <= 8
+      }
+      o += 8 + size + (size & 1)
+    }
+    return false
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function flacFor(abs) {
+  const st = fs.statSync(abs)
+  const key = crypto.createHash('sha1').update(`${abs}\0${st.size}\0${st.mtimeMs}`).digest('hex')
+  return path.join(flacDir, `${key}.flac`)
+}
+
+function runFfmpeg(abs, out) {
+  return new Promise((resolve) => {
+    fs.mkdirSync(flacDir, { recursive: true })
+    const tmp = `${out}.${process.pid}.tmp`
+    const p = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-i', abs, '-map', '0:a:0', '-map_metadata', '-1',
+      '-c:a', 'flac', '-compression_level', '8', '-f', 'flac', tmp], { stdio: ['ignore', 'ignore', 'pipe'] })
+    let err = ''
+    p.stderr.on('data', (d) => { err += d })
+    p.on('error', (e) => {
+      if (e.code === 'ENOENT' && !ffmpegMissing) console.warn('ffmpeg not found: serving WAVs uncompressed')
+      if (e.code === 'ENOENT') ffmpegMissing = true
+      else console.error(`ffmpeg ${abs}: ${e.message}`)
+      resolve(false)
+    })
+    p.on('close', (code) => {
+      if (code === 0) {
+        fs.renameSync(tmp, out)
+        resolve(true)
+      } else {
+        if (code !== null) console.error(`ffmpeg ${abs}: exit ${code} ${err.trim()}`)
+        fs.rmSync(tmp, { force: true })
+        resolve(false)
+      }
+    })
+  })
+}
+
+function pumpConversions() {
+  while (convertRunning < 2 && convertQueue.length) {
+    const job = convertQueue.shift()
+    convertRunning++
+    runFfmpeg(job.abs, job.out).then((ok) => {
+      convertRunning--
+      job.resolve(ok)
+      pumpConversions()
+    })
+  }
+}
+
+// Resolves true once `out` exists. `urgent` jumps the queue (a listener waits).
+function convert(abs, out, urgent = false) {
+  if (fs.existsSync(out)) return Promise.resolve(true)
+  if (ffmpegMissing || failed.has(out)) return Promise.resolve(false)
+  let p = converting.get(out)
+  if (!p) {
+    p = new Promise((resolve) => convertQueue.push({ abs, out, resolve }))
+    p.then((ok) => {
+      converting.delete(out)
+      if (!ok) failed.add(out)
+    })
+    converting.set(out, p)
+  }
+  if (urgent) {
+    const i = convertQueue.findIndex((j) => j.out === out)
+    if (i > 0) convertQueue.unshift(...convertQueue.splice(i, 1))
+  }
+  pumpConversions()
+  return p
+}
+
+// The file to send for a sound: its FLAC when that exists (or can be made
+// now) and is smaller, else the original.
+async function audioFile(abs) {
+  const original = { file: abs, type: AUDIO_TYPES[path.extname(abs).toLowerCase()] }
+  if (path.extname(abs).toLowerCase() !== '.wav' || !wavIsFlacable(abs)) return original
+  const out = flacFor(abs)
+  if (!(await convert(abs, out, true))) return original
+  return fs.statSync(out).size < fs.statSync(abs).size ? { file: out, type: 'audio/flac' } : original
+}
+
+function prepareFlacs(exp) {
+  for (const s of exp.byId.values()) {
+    try {
+      if (path.extname(s.abs).toLowerCase() === '.wav' && wavIsFlacable(s.abs)) convert(s.abs, flacFor(s.abs))
+    } catch (e) {
+      console.error(`${s.abs}: ${e.message}`)
+    }
+  }
+}
+
 // An experiment: one audio directory, one results directory.
 function loadExperiment({ dir, out, labels }) {
   const sounds = scan(dir).sort().map((rel) => ({
@@ -71,7 +197,7 @@ function loadExperiment({ dir, out, labels }) {
   const byId = new Map(sounds.map((s) => [s.id, s]))
   if (byId.size !== sounds.length) throw new Error('sound id collision')
   fs.mkdirSync(out, { recursive: true })
-  return {
+  const exp = {
     dir,
     out,
     count: sounds.length,
@@ -79,6 +205,8 @@ function loadExperiment({ dir, out, labels }) {
     soundMap: Object.fromEntries(sounds.map((s) => [s.id, s.rel])),
     publicSounds: sounds.map((s) => (labels ? { id: s.id, name: path.basename(s.rel) } : { id: s.id })),
   }
+  prepareFlacs(exp)
+  return exp
 }
 
 // Experiments by sub-path name; the single-directory mode has one, named ''.
@@ -163,20 +291,29 @@ function writeAtomic(file, text) {
   fs.renameSync(tmp, file)
 }
 
+// Files carry an ETag and `no-cache`: the browser keeps them but asks each
+// time whether they changed, and gets an empty 304 when they haven't.
 function serveFile(req, res, file, type) {
   const stat = fs.statSync(file)
+  const etag = `"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`
+  const caching = { etag, 'cache-control': 'no-cache', 'last-modified': stat.mtime.toUTCString() }
+  if (req.headers['if-none-match']?.split(/\s*,\s*/).some((t) => t.replace(/^W\//, '') === etag)) {
+    res.writeHead(304, caching)
+    return res.end()
+  }
+  const body = (opts) => (req.method === 'HEAD' ? res.end() : fs.createReadStream(file, opts).pipe(res))
   const range = req.headers.range && /bytes=(\d*)-(\d*)/.exec(req.headers.range)
   if (range) {
     const start = range[1] ? Number(range[1]) : stat.size - Number(range[2])
     const end = range[1] && range[2] ? Number(range[2]) : stat.size - 1
     res.writeHead(206, {
-      'content-type': type, 'accept-ranges': 'bytes',
+      ...caching, 'content-type': type, 'accept-ranges': 'bytes',
       'content-range': `bytes ${start}-${end}/${stat.size}`, 'content-length': end - start + 1,
     })
-    fs.createReadStream(file, { start, end }).pipe(res)
+    body({ start, end })
   } else {
-    res.writeHead(200, { 'content-type': type, 'accept-ranges': 'bytes', 'content-length': stat.size })
-    fs.createReadStream(file).pipe(res)
+    res.writeHead(200, { ...caching, 'content-type': type, 'accept-ranges': 'bytes', 'content-length': stat.size })
+    body()
   }
 }
 
@@ -203,7 +340,8 @@ async function handle(req, res) {
   if (parts[0] === 'audio' && parts.length === 2 && (req.method === 'GET' || req.method === 'HEAD')) {
     const s = exp.byId.get(parts[1])
     if (!s) return send(res, 404, { error: 'no such sound' })
-    return serveFile(req, res, s.abs, AUDIO_TYPES[path.extname(s.abs).toLowerCase()])
+    const { file, type } = await audioFile(s.abs)
+    return serveFile(req, res, file, type)
   }
 
   if (parts[0] === 'api') {

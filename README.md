@@ -28,6 +28,11 @@ is re-read when it changes, so experiments can be added or removed without a res
 be read is left out (see the log), and a config that doesn't parse leaves the previous one in force. Unknown paths,
 including `/`, give 404, so experiment names aren't listed anywhere.
 
+WAVs need no preparing: with `ffmpeg` on the PATH, the server converts integer-PCM WAVs (8, 16 or 24 bit) to FLAC, which
+is lossless and about half the size. It does this in the background at startup and again when a WAV changes. The FLACs
+are cached in `.cache/flac`, which can be deleted at any time. Float WAVs, and every WAV when ffmpeg is missing, are sent
+as they are.
+
 Development: `npm run dev` starts the backend (audio from `val/audio`, results to `val/results`, restarted when
 `server.js` changes) and Vite, which proxies `/api` and `/audio` to it; open http://localhost:5173/?p=test. Ctrl-C stops
 both. Override with `npm run dev -- /path/to/audio --out /path/to/results --labels --port 8081`.
