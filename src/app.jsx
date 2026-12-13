@@ -46,6 +46,7 @@ function initialState(sounds) {
     penCount: 0,
     hueBase: Math.random() * 360,
     played: [],
+    hints: [],
     view: null,
     answers: {},
     pairMeta: {},

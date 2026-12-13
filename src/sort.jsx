@@ -22,6 +22,16 @@ const EDGE_GRAB = 10 // px from an outline that alt+drag takes hold of that side
 const MIN_PEN = 24 // px: the smallest a group can be drawn or resized to
 const clampK = (k) => Math.min(40, Math.max(0.05, k))
 
+// Hints shown one at a time, in order, each until it has been done once.
+// `nest` waits until there are two groups to nest.
+const HINTS = [
+  ['zoom', 'Pinch to zoom'],
+  ['play', 'Click a sound to hear it'],
+  ['draw', 'Drag to draw a pen'],
+  ['group', 'Drag sounds into pens to group them'],
+  ['nest', 'Draw a pen around others or drag a pen into another to nest'],
+]
+
 function zoomAt(v, sx, sy, f) {
   const k = clampK(v.k * f)
   return { k, x: sx - ((sx - v.x) * k) / v.k, y: sy - ((sy - v.y) * k) / v.k }
@@ -44,6 +54,9 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
   const drift = useRef(null)
   const raf = useRef(0)
   const view = state.view ?? { x: 0, y: 0, k: 1 }
+
+  // Mark hint `key` as done (it is kept with the session).
+  const did = (key) => update((s) => (s.hints ?? []).includes(key) ? {} : { hints: [...(s.hints ?? []), key] })
 
   const setView = (fn) => update((s) => ({ view: fn(s.view ?? { x: 0, y: 0, k: 1 }) }))
 
@@ -84,7 +97,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const onWheel = (e) => {
       e.preventDefault()
       const p = local(e)
-      if (e.ctrlKey || e.metaKey) setView((v) => zoomAt(v, p.x, p.y, Math.exp(-e.deltaY * 0.01)))
+      if (e.ctrlKey || e.metaKey) { setView((v) => zoomAt(v, p.x, p.y, Math.exp(-e.deltaY * 0.01))); did('zoom') }
       else {
         const m = e.deltaMode === 1 ? 16 : 1
         setView((v) => ({ ...v, x: v.x - e.deltaX * m, y: v.y - e.deltaY * m }))
@@ -98,6 +111,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       const f = e.scale / gk
       gk = e.scale
       setView((v) => zoomAt(v, p.x, p.y, f))
+      did('zoom')
     }
     const onKey = (e) => {
       if (e.target.closest?.('input, textarea')) return
@@ -440,6 +454,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     update(() => ({ pens, dots }))
     const pushed = Object.keys(dots).filter((d) => !I.carried.has(d) &&
       (dots[d].x !== I.startDots[d].x || dots[d].y !== I.startDots[d].y))
+    if (I.sides ? I.taken?.length : res.target && res.target !== (I.tree.parent[I.id] ?? null)) did('nest')
     if (I.sides) {
       const { x0, y0, x1, y1 } = I.startPens[I.id], to = pens[I.id]
       log('resize-group', { group: I.id, from: { x0, y0, x1, y1 }, to: { x0: to.x0, y0: to.y0, x1: to.x1, y1: to.y1 }, taken: I.taken ?? [], changed: res.changed, pushed })
@@ -470,6 +485,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
       const [wx, wy] = toWorld(I.v, I.mid)
       update(() => ({ view: { k, x: mid.x - wx * k, y: mid.y - wy * k } }))
+      if (Math.abs(k / I.v.k - 1) > 0.05) did('zoom')
       return
     }
     if (I.kind === 'pan') {
@@ -509,8 +525,13 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     ix.current = null
 
     if (I.kind === 'dot') {
-      if (!I.moved) play(I.id)
-      else log('move-sound', { sound: I.id, from: I.orig, to: { x: I.orig.x + I.dx, y: I.orig.y + I.dy } })
+      if (!I.moved) { play(I.id); did('play') } else {
+        const to = { x: I.orig.x + I.dx, y: I.orig.y + I.dy }
+        log('move-sound', { sound: I.id, from: I.orig, to })
+        const pens = stateRef.current.pens
+        const home = homeOf(to.x, to.y, pens)
+        if (home && home !== homeOf(I.orig.x, I.orig.y, pens)) did('group')
+      }
     } else if (I.kind === 'pen') {
       I.moved ? dropPen(I) : endDrift(I.startPens, [])
     } else if (I.kind === 'draw') {
@@ -537,6 +558,8 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     update(() => ({ pens, dots, penCount: s.penCount + 1 }))
     const pushed = Object.keys(dots).filter((d) => dots[d].x !== s.dots[d].x || dots[d].y !== s.dots[d].y)
     log('create-group', { group: id, rect: pens[id], parent: res.target, taken, changed: res.changed, pushed })
+    did('draw')
+    if (taken.length) did('nest')
   }
 
   function deletePen(id) {
@@ -575,6 +598,8 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
   }
 
   const soundIds = useMemo(() => sounds.map((s) => s.id), [sounds])
+  const done = state.hints ?? []
+  const hint = HINTS.find(([key]) => !done.includes(key) && (key !== 'nest' || Object.keys(state.pens).length >= 2))?.[1]
   const issues = useMemo(() => sortIssues(tree, soundIds, state.played), [tree, soundIds, state.played])
   const pensBySize = useMemo(
     () => Object.keys(state.pens).sort((a, b) => rectArea(state.pens[b]) - rectArea(state.pens[a])),
@@ -653,19 +678,19 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
                 {w >= TAB_ROOM.grip && <g onPointerDown={onPenDown(id)} class="grip">
                   <rect x={-26} y={-11} width={34} height={22} rx={11} fill={penStroke(p.hue)} />
                   <path d="M-17,-4h12M-17,0h12M-17,4h12" stroke="white" stroke-width={1.5} />
-                  <title>Drag to move this group</title>
+                  <title>Drag to move this pen</title>
                 </g>}
                 {w >= TAB_ROOM.del && <g class="del" onPointerDown={(e) => { e.stopPropagation(); deletePen(id) }}>
                   <circle cx={14} r={10} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
                   <path d="M10,-4l8,8M18,-4l-8,8" stroke={penStroke(p.hue)} stroke-width={1.8} />
-                  <title>Remove this outline (the sounds stay where they are)</title>
+                  <title>Remove this pen (the sounds stay where they are)</title>
                 </g>}
                 {w >= TAB_ROOM.shrink && (tree.direct[id]?.length > 0 || Object.keys(state.pens).some((q) => tree.parent[q] === id)) && (
                   <g class="shrink" onPointerDown={(e) => { e.stopPropagation(); shrinkPen(id) }}>
                     <circle cx={38} r={10} fill="white" stroke={penStroke(p.hue)} stroke-width={1.5} />
                     <path d="M32,-6l4,4m0,-3v3h-3M44,-6l-4,4m0,-3v3h3M32,6l4,-4m0,3v-3h-3M44,6l-4,-4m0,3v-3h3"
                       fill="none" stroke={penStroke(p.hue)} stroke-width={1.4} stroke-linecap="round" stroke-linejoin="round" />
-                    <title>Shrink this outline to fit what it holds</title>
+                    <title>Shrink this pen to fit what it holds</title>
                   </g>
                 )}
               </g>
@@ -674,11 +699,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
         </g>
       </svg>
 
-      <div class="help">
-        <b>Click</b> a sound to hear it · <b>drag</b> on empty space to draw a group (inside a group for a sub-group; round groups to group them) ·
-        <b>drag sounds</b> into groups · <b>drag a group</b> by its tab or edge, into another group to nest it (<b>alt+drag</b> an edge or corner to resize) ·
-        <b>pinch / scroll</b> to zoom and pan (or hold space and drag)
-      </div>
+      {hint && <div class="help" key={hint}>{hint}</div>}
       {flash && <div class="flash" key={flash.t}>{flash.text}</div>}
 
       <button class="fab fit" onClick={fit} title="Show all" aria-label="Show all">

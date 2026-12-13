@@ -130,7 +130,7 @@ export function place({ id, pens, moving, carried, tree, dots, ptr, pad, gap, ma
   let problem = null
   if (ids.some((a) => ids.some((b) => a < b && relation(r.pens[a], r.pens[b]) === 'overlap')) ||
       ids.some((q) => (t.parent[q] ?? null) !== (parent[q] ?? null)))
-    problem = 'Couldn’t make room for the group there: try dropping it somewhere with more space'
+    problem = 'Couldn’t make room for the pen there: try dropping it somewhere with more space'
   else if (settled.stuck.length || Object.keys(dots).some((d) => (t.dotPen[d] ?? null) !== (home[d] ?? null)))
     problem = 'No room for the sounds around it there: try somewhere with more space'
 
