@@ -3,3 +3,4 @@ dist/
 results/
 val/
 .cache/
+test-results/

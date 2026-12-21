@@ -38,6 +38,10 @@ Development: `npm run dev` starts the backend (audio from `val/audio`, results t
 `server.js` changes) and Vite, which proxies `/api` and `/audio` to it; open http://localhost:5173/?p=test. Ctrl-C stops
 both. Override with `npm run dev -- /path/to/audio --out /path/to/results --labels --port 8081`.
 
+Tests: `npm test` runs both layers, `npm run test:logic` (Node only, a second or so) and `npm run test:browser` (real
+mouse gestures in Firefox and Chromium; run `npx playwright install firefox chromium` once first). The browser tests
+start their own servers on ports 18080 and 18081, with made-up sounds and results in a temporary directory.
+
 ## Rules the interface enforces
 
 **Sorting.** Groups are rectangles, drawn by dragging on empty space. A sound belongs to the smallest rectangle around
