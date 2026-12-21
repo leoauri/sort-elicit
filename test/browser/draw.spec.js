@@ -4,7 +4,7 @@ import { open } from './session.js'
 
 // Sounds just inside the corners and edges of a pen, just outside it, and
 // between it and a pen nested in it.
-const AT = [[201, 201], [599, 300], [598, 499], [400, 199], [397, 350], [30, 30]]
+const AT = [[200.5, 200.5], [599.5, 300], [598, 499], [400, 199.5], [399.5, 350], [30, 30]]
 const PENS = { outer: [200, 200, 600, 500], inner: [400, 300, 500, 400] }
 
 // How far each sound, as drawn, reaches over any outline (screen px; negative
@@ -29,7 +29,7 @@ async function overhang(page) {
   })))
 }
 
-for (const k of [1, 0.3, 0.1]) test(`sounds are drawn on their own side of every outline at zoom ${k}`, async ({ page }, info) => {
+for (const k of [3, 1, 0.3, 0.1]) test(`sounds are drawn on their own side of every outline at zoom ${k}`, async ({ page }, info) => {
   const s = await open(page, info, AT, PENS, { view: { x: 100, y: 100, k } })
   await expect(page.locator('.dot')).toHaveCount(6)
   for (const [i, over] of (await overhang(page)).entries())

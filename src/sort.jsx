@@ -639,7 +639,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
     const rd = ((9 + 1.5) * s + 1) / k
     const inside = [], outside = []
     for (const [q, r] of Object.entries(state.pens)) (inRect(x, y, r) ? inside : outside).push({ r, rad: penRadius[q] })
-    const at = room * k < (9 + 1.5) * s + 1 ? clearOf(x, y, rd, inside, outside) : { x, y }
+    const at = room < (9 + 1.5) * s + 1 ? clearOf(x, y, rd, inside, outside) : { x, y }
     return [id, { s, label: room >= LABEL_ROOM, ...at }]
   })), [soundIds, state.dots, state.pens, penRadius, k])
 
