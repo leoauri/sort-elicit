@@ -103,6 +103,13 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, pau
     if (!state.view) fit()
   }, [])
 
+  // Log the view to begin with, and wherever zooming or panning comes to rest.
+  useEffect(() => {
+    if (!state.view) return
+    const h = setTimeout(() => log('view', state.view), 500)
+    return () => clearTimeout(h)
+  }, [state.view])
+
   // Wheel: trackpad pinch (ctrl+wheel) zooms, scrolling pans. Safari pinch
   // arrives as gesture events.
   useEffect(() => {
@@ -467,6 +474,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, pau
     if (res.problem) {
       revertPen(I)
       say(res.problem)
+      log('refused', { action: I.sides ? 'resize-group' : 'move-group', group: I.id, problem: res.problem })
       return
     }
     const { pens, dots } = res
@@ -561,7 +569,7 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, pau
   // back.
   function finishDraw(I) {
     const drawn = rectOf(...I.start, ...I.end)
-    const refuse = (msg) => { endDrift(I.startPens, []); if (msg) say(msg) }
+    const refuse = (msg) => { endDrift(I.startPens, []); if (msg) { say(msg); log('refused', { action: 'create-group', rect: drawn, problem: msg }) } }
     if ((drawn.x1 - drawn.x0) * view.k < MIN_PEN || (drawn.y1 - drawn.y0) * view.k < MIN_PEN) return refuse()
     const { rect: r, taken } = drawnRect(I, I.end)
     const s = stateRef.current

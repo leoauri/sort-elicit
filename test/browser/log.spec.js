@@ -95,3 +95,55 @@ test('events just before the page closes reach the server', async ({ page }, inf
   await expect.poll(() => got('page-hide').length).toBe(1)
   expect(got('play').length).toBe(1)
 })
+
+test('the setup and starting layout are logged', async ({ page }, info) => {
+  const got = events(info)
+  const pid = `${info.project.name}-${info.testId}-${info.retry}-${info.repeatEachIndex}`
+  await page.goto(`?p=${pid}`) // a new session, laid out at random
+  await expect.poll(() => got('layout').length).toBe(1)
+  expect(got('session')[0]).toMatchObject({ resumed: false, labels: false, window: { w: 1000, h: 720 }, coarse: false })
+  expect(got('session')[0].app).toMatch(/^[0-9a-f]{7,}(-dirty)?$/)
+  expect(got('session')[0].languages.length).toBeGreaterThan(0)
+  await expect.poll(() => got('view').length).toBe(1)
+  const saved = async () => (await (await page.request.get(`api/session/${pid}`)).json()).state
+  await expect.poll(async () => (await saved())?.startDots).toEqual(got('layout')[0].dots)
+
+  await page.setViewportSize({ width: 800, height: 600 })
+  await expect.poll(() => got('resize-window').length).toBe(1)
+  expect(got('resize-window')[0].window).toEqual({ w: 800, h: 600 })
+})
+
+test('zooming, input type and audio output are logged', async ({ page }, info) => {
+  const got = events(info)
+  const s = await open(page, info, AT, PENS)
+  await s.click(...AT[0])
+  await expect.poll(() => got('audio-output').length).toBe(1)
+  expect(got('audio-output')[0].sampleRate).toBeGreaterThan(0)
+  expect(got('input-type').map((e) => e.pointer)).toEqual(['mouse'])
+  await expect.poll(() => got('view').length).toBe(1)
+  await page.mouse.wheel(0, 50)
+  await expect.poll(() => got('view').length).toBe(2)
+  expect(got('view')[1]).toMatchObject({ x: 0, y: -50, k: 1 })
+  expect(s.errors).toEqual([])
+})
+
+// Arrangements that really are refused are very rare, so make layout refuse all.
+test('refused groups are logged, and undone', async ({ page }, info) => {
+  const got = events(info)
+  await page.route('**/src/layout.js*', async (route) => {
+    const r = await route.fetch(), body = await r.text()
+    expect(body).toContain('let problem = null')
+    await route.fulfill({ response: r, body: body.replace('let problem = null', "let problem = 'No room'") })
+  })
+  const s = await open(page, info, AT, PENS)
+  await s.drag([200, 400], [400, 500])
+  await expect.poll(() => got('refused').length).toBe(1)
+  await s.drag([200, 200], [230, 230]) // by its grip
+  await expect.poll(() => got('refused').length).toBe(2)
+  expect(got('refused')).toMatchObject([
+    { action: 'create-group', problem: 'No room' }, { action: 'move-group', group: 'a', problem: 'No room' },
+  ])
+  expect(got('create-group')).toEqual([])
+  await expect.poll(async () => Object.keys((await s.saved()).pens)).toEqual(['a', 'b', 'c'])
+  expect(s.errors).toEqual([])
+})

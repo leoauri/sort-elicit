@@ -148,5 +148,8 @@ export function createPlayer(onChange, onEvent = () => {}) {
   // Fetch and decode everything up front.
   const prefetch = (ids) => ids.forEach((id) => decode(id).catch((e) => console.warn(e)))
 
-  return { play, playAll, stop, prefetch }
+  // The browser's audio output (latencies in seconds, where it reports them).
+  const output = () => ctx && { sampleRate: ctx.sampleRate, baseLatency: ctx.baseLatency, outputLatency: ctx.outputLatency }
+
+  return { play, playAll, stop, prefetch, output }
 }

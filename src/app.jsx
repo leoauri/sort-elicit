@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { watchAttention } from './attention.js'
 import { createPlayer } from './audio.js'
+import { deviceInfo, watchDevice } from './device.js'
 import { createLog } from './log.js'
 import { computeTree, summarize, syncElicitation } from './model.js'
 import { SortStage } from './sort.jsx'
@@ -44,6 +45,7 @@ function initialState(sounds) {
     version: 1,
     stage: 'sort',
     dots,
+    startDots: dots, // where the sounds were to begin with
     pens: {},
     penCount: 0,
     hueBase: Math.random() * 360,
@@ -79,8 +81,14 @@ function Session({ pid }) {
   const update = useCallback((fn) => setState((s) => ({ ...s, ...fn(s) })), [])
 
   // A sound counts as heard once it has started.
+  const outputLogged = useRef(false)
   const player = useMemo(() => createPlayer(setPlaying, (type, data) => {
     log(type, data)
+    // Once a sound has ended: the latency isn't known before audio has run.
+    if (type === 'sound-end' && !outputLogged.current) {
+      outputLogged.current = true
+      log('audio-output', player.output())
+    }
     const s = stateRef.current
     if (type !== 'sound-start' || !s || s.played.includes(data.sound)) return
     const played = new Set([...s.played, data.sound])
@@ -102,8 +110,10 @@ function Session({ pid }) {
         player.prefetch(sounds.map((s) => s.id))
         log('session', {
           stage: s.stage, resumed: !!state, paused: !!s.pausedAt, sounds: sounds.length,
-          visible: document.visibilityState === 'visible', focused: document.hasFocus(), ua: navigator.userAgent,
+          visible: document.visibilityState === 'visible', focused: document.hasFocus(),
+          app: __APP_VERSION__, labels: sounds.some((s) => s.name != null), ...deviceInfo(),
         })
+        log('layout', { stage: s.stage, dots: s.dots, pens: s.pens })
       })
       .catch((e) => setError(String(e.message ?? e)))
   }, [pid])
@@ -140,10 +150,12 @@ function Session({ pid }) {
   const loaded = !!state
   useEffect(() => {
     if (!loaded) return
-    return watchAttention(log, {
+    const unwatch = watchDevice(log)
+    const stop = watchAttention(log, {
       onClose: () => player.stop(),
       onLeave: () => { logger.flushNow(); save(true) }, // the log first: the browser limits how much may be sent now
     })
+    return () => { unwatch(); stop() }
   }, [loaded, logger, save])
 
   const tree = useMemo(() => state && computeTree(state.dots, state.pens), [state?.dots, state?.pens])

@@ -82,7 +82,15 @@ up within a run). Before analysis, drop repeats of the same `run` and `n` (a bat
 and sort by `t`, then `n`: lines can be out of order.
 
 - **Actions:** `play`, `play-all`, `move-sound`, `create-group`, `move-group`, `resize-group`, `shrink-group`,
-  `delete-group`, `stage`, `describe`, `skip`.
+  `delete-group`, `stage`, `describe`, `skip`. `refused` is a group drawn, moved or resized in a way that had to be undone
+  (`action`, `problem`: the message shown).
+- **Layout:** `layout` gives every sound's and group's position at page load; the first one is the random starting layout,
+  also kept as `startDots` in the state. `view` is the zoom (`k`) and pan (`x`, `y`) at the start of sorting and wherever
+  zooming or panning comes to rest.
+- **Setup:** `session` also has the `app` version (git commit), whether file names were shown (`labels`), and the browser
+  (`ua`), `window` and `screen` size, `dpr` (pixel density times browser zoom), `coarse` (touch as main input),
+  `touchPoints` and `languages`. `resize-window` follows changes of size, `input-type` the kind of pointer in use (mouse,
+  touch or pen; a trackpad counts as a mouse), and `audio-output` gives the sample rate and latency after the first sound.
 - **Playback:** `sound-start` (with the file's `duration` in ms), `sound-end` (`ms` played; `completed` is false if it was cut
   off) and `sound-failed`. Use these, not `play`, for playback time and number of playbacks.
 - **`all-heard`:** every sound has been started at least once (also `allHeardAt` in the state).
