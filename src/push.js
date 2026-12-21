@@ -2,7 +2,7 @@
 // its group: outlines that are drawn, moved or grown push sounds out of their
 // way instead of taking them in.
 
-import { edgeDist, inRect, rectArea } from './geometry.js'
+import { edgeDist, grow, inRect, rectArea, segmentHits } from './geometry.js'
 
 // The smallest pen containing the point, or null.
 export function homeOf(x, y, pens) {
@@ -67,4 +67,53 @@ export function settle(dots, pens, home, { margin, sep = 0, active = [], fixed =
     else if (misplaced) stuck.push(id)
   }
   return { dots: out, stuck }
+}
+
+// Shortest way to `goal` round the rectangles in `active`, for a sound that
+// has to stay `margin` clear of them. The way bends only at the corners of the
+// rectangles grown by the margin; those that aren't `free` are left out.
+// Returns a function giving, for a point, the next point to head for and the
+// distance left. Where there is no way through, that is the goal itself, and
+// the distance counts as longer than any real way.
+export function wayTo(goal, active, margin, free) {
+  const NO_WAY = 1e9
+  // A rectangle that holds the goal holds the sound too: not an obstacle.
+  const walls = active.filter((r) => !inRect(goal.x, goal.y, r))
+  const blocks = walls.map((r) => grow(r, margin * 0.998)) // a little less, so moving along the margin is clear
+  const sees = (p, q) => !blocks.some((r) => segmentHits(p, q, r))
+  const len = (p, q) => Math.hypot(q.x - p.x, q.y - p.y)
+  // Distances to the goal from each corner, nearest first (Dijkstra).
+  const done = [{ at: goal, left: 0 }]
+  let open = walls.flatMap((r) => {
+    const g = grow(r, margin)
+    return [[g.x0, g.y0], [g.x1, g.y0], [g.x1, g.y1], [g.x0, g.y1]].map(([x, y]) => ({ at: { x, y }, left: Infinity }))
+  }).filter((n) => free(n.at))
+  for (let last = done[0]; open.length; done.push(last)) {
+    for (const n of open) if (last.left + len(n.at, last.at) < n.left && sees(n.at, last.at)) n.left = last.left + len(n.at, last.at)
+    last = open.reduce((a, b) => (b.left < a.left ? b : a))
+    if (last.left === Infinity) break
+    open = open.filter((n) => n !== last)
+  }
+  return (p) => {
+    let next = goal, left = Infinity
+    for (const n of done) {
+      const l = n.left + len(p, n.at)
+      // At a corner already: head for the one after it.
+      if (l < left && (n.at === goal || len(p, n.at) > 1e-9) && sees(p, n.at)) { next = n.at; left = l }
+    }
+    return left < Infinity ? { next, left } : { next: goal, left: NO_WAY + len(p, goal) }
+  }
+}
+
+// One step of at most `len` from p along the way `way` (see wayTo), or along
+// one axis only where that is blocked, or null if neither is possible. Every
+// step must shorten the way left, so a sound can never go back and forth.
+export function stepAlong(p, way, len, free) {
+  const { next, left } = way(p)
+  const d = Math.hypot(next.x - p.x, next.y - p.y)
+  if (d < 1e-9) return null
+  const f = Math.min(1, len / d)
+  const c = f === 1 ? next : { x: p.x + (next.x - p.x) * f, y: p.y + (next.y - p.y) * f }
+  const gain = Math.min(len, d) * 1e-3
+  return [c, { x: c.x, y: p.y }, { x: p.x, y: c.y }].find((q) => free(q) && left - way(q).left > gain) ?? null
 }

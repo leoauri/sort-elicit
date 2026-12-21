@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { bbox, cornerFit, corners, edgeDist, inRect, roundedEdgeDist, clearOf, grow, moveRect, rectArea, rectOf, segmentHits } from './geometry.js'
+import { bbox, cornerFit, corners, edgeDist, inRect, roundedEdgeDist, clearOf, grow, moveRect, rectArea, rectOf } from './geometry.js'
 import { computeTree, sortIssues } from './model.js'
-import { homeOf, nearestSpot, settle } from './push.js'
+import { homeOf, nearestSpot, settle, stepAlong, wayTo } from './push.js'
 import { engulf, place } from './layout.js'
 import { penFill, penStroke } from './colors.js'
 
@@ -191,42 +191,25 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
 
   // Move each pushed sound a step towards its spot or, while the group being
   // drawn or dragged covers that, towards the nearest free point to it. Steps
-  // must keep the sound in its group and clear of that group. A sound with
-  // the group between it and its goal goes round the group's nearer side;
-  // blocked otherwise, it slides along the outline (outlines are axis
-  // aligned, so moving on one axis alone does that).
+  // must keep the sound in its group and clear of that group; a sound with the
+  // group between it and its goal takes the shortest way round.
   function driftStep(dt) {
     const G = drift.current
     if (!G || !dt) return !!G
     const k = stateRef.current.view?.k ?? 1
     const margin = MARGIN / k
     const free = (d, c) => homeOf(c.x, c.y, G.pens) === (G.home[d] ?? null) && G.active.every((r) => edgeDist(c.x, c.y, r) >= margin * 0.999)
-    if (G.goalsFor !== G.pens || G.goalsK !== k) { G.goals = goals(G, free, margin, SEP / k); G.goalsFor = G.pens; G.goalsK = k }
-    const goalOf = (d) => G.goals[d]
+    if (G.goalsFor !== G.pens || G.goalsK !== k) { G.goals = goals(G, free, margin, SEP / k); G.ways = {}; G.goalsFor = G.pens; G.goalsK = k }
     const changed = {}
     for (const [d, a] of Object.entries(G.anchors)) {
       if (!a || G.fixed.has(d)) continue
-      const goal = goalOf(d)
+      const goal = G.goals[d], p = G.dots[d]
       if (!goal) continue
-      const p = G.dots[d]
       const dist = Math.hypot(goal.x - p.x, goal.y - p.y)
       if (dist < 1e-9) continue
-      const len = Math.min(dist, Math.max(dist * RETURN_RATE * dt, (RETURN_MIN / k) * dt))
-      const c = len >= dist ? goal : { x: p.x + ((goal.x - p.x) * len) / dist, y: p.y + ((goal.y - p.y) * len) / dist }
-      const tries = [c]
-      const wall = G.active.map((r) => grow(r, margin * 0.999)).find((r) => segmentHits(p, goal, r))
-      if (wall) {
-        const step = Math.min(len, (RETURN_MIN / k) * dt * 3)
-        if (p.x > wall.x0 && p.x < wall.x1) {
-          const side = Math.abs(p.x - wall.x0) < Math.abs(wall.x1 - p.x) ? wall.x0 - 1e-6 : wall.x1 + 1e-6
-          tries.push({ x: p.x + Math.sign(side - p.x) * Math.min(step, Math.abs(side - p.x)), y: p.y })
-        } else if (p.y > wall.y0 && p.y < wall.y1) {
-          const side = goal.y < (wall.y0 + wall.y1) / 2 ? wall.y0 - 1e-6 : wall.y1 + 1e-6
-          tries.push({ x: p.x, y: p.y + Math.sign(side - p.y) * Math.min(step, Math.abs(side - p.y)) })
-        }
-      }
-      tries.push({ x: c.x, y: p.y }, { x: p.x, y: c.y })
-      const next = tries.find((q) => (q.x !== p.x || q.y !== p.y) && free(d, q))
+      const ok = (q) => free(d, q)
+      const way = (G.ways[d] ??= wayTo(goal, G.active, margin, ok))
+      const next = stepAlong(p, way, Math.max(dist * RETURN_RATE, RETURN_MIN / k) * dt, ok)
       if (next) changed[d] = next
     }
     if (!Object.keys(changed).length) return false
