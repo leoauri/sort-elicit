@@ -1,10 +1,14 @@
 // One-voice player: starting a sound stops whatever was playing.
+//
+// `onChange(id)` gives the sound now playing (or null). `onEvent(type, data)`
+// reports what was really played: `sound-start`, `sound-end` (`ms` it played
+// for, `completed` unless it was cut off) and `sound-failed`.
 
-export function createPlayer(onChange) {
+export function createPlayer(onChange, onEvent = () => {}) {
   let ctx = null
   const raw = new Map() // id -> Promise<ArrayBuffer>
   const decoded = new Map() // id -> Promise<AudioBuffer>
-  const sources = new Set() // every source started and not yet ended
+  const sources = new Map() // every source started and not yet ended -> { id, at }
   let token = 0
 
   // A context made before any user gesture starts suspended, but it can
@@ -74,12 +78,19 @@ export function createPlayer(onChange) {
       return buf
     }))
 
+  // Report a source's end, once.
+  const ended = (src, completed) => {
+    const s = sources.get(src)
+    if (!sources.delete(src)) return
+    onEvent('sound-end', { sound: s.id, ms: Date.now() - s.at, completed })
+  }
+
   function stop() {
     token++
-    for (const src of sources) {
+    for (const src of [...sources.keys()]) {
       try { src.stop() } catch {}
+      ended(src, false)
     }
-    sources.clear()
     onChange(null)
   }
 
@@ -97,12 +108,13 @@ export function createPlayer(onChange) {
       src.buffer = buf
       src.connect(ctx.destination)
       src.onended = () => {
-        sources.delete(src)
+        ended(src, true)
         resolve(t === token)
       }
-      sources.add(src)
-      onChange(id)
       src.start()
+      sources.set(src, { id, at: Date.now() })
+      onChange(id)
+      onEvent('sound-start', { sound: id, duration: Math.round(buf.duration * 1000) })
     })
   }
 
@@ -113,6 +125,7 @@ export function createPlayer(onChange) {
       await playOne(id, t)
     } catch (e) {
       console.error(e)
+      onEvent('sound-failed', { sound: id, error: String(e?.message ?? e) })
     }
     if (t === token) onChange(null)
   }
@@ -121,7 +134,11 @@ export function createPlayer(onChange) {
     stop()
     const t = token
     for (const id of ids) {
-      if (!(await playOne(id, t).catch(() => false))) return
+      const ok = await playOne(id, t).catch((e) => {
+        onEvent('sound-failed', { sound: id, error: String(e?.message ?? e) })
+        return false
+      })
+      if (!ok) return
       await new Promise((r) => setTimeout(r, gap * 1000))
       if (t !== token) return
     }

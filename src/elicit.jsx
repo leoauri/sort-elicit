@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { bbox, corners, rectArea } from './geometry.js'
 import { penFill, penSolid, penStroke } from './colors.js'
 
-export function ElicitStage({ state, update, tree, play, playAll, stop, playing, log, onBack, onFinish }) {
+export function ElicitStage({ state, update, tree, play, playAll, stop, playing, log, pause, onBack, onFinish }) {
   const total = state.pairs.length
   const open = state.queue.length
   const key = state.queue[0]
@@ -14,6 +14,7 @@ export function ElicitStage({ state, update, tree, play, playAll, stop, playing,
           <h2>All {total} pairs are described</h2>
           <p>You can still go back and change your groups. Pairs affected by a change will come back for review.</p>
           <div class="row">
+            <button onClick={pause} title="Pause the session">Pause</button>
             <button onClick={onBack}>← Back to grouping</button>
             <button class="primary" onClick={onFinish}>Finish</button>
           </div>
@@ -58,6 +59,7 @@ export function ElicitStage({ state, update, tree, play, playAll, stop, playing,
       <div class="progress">
         <div class="bar"><div style={{ width: `${(100 * (total - open)) / total}%` }} /></div>
         <span>{total - open} of {total} pairs described</span>
+        <button onClick={pause} title="Pause the session">Pause</button>
         <button onClick={onBack}>← Back to grouping</button>
       </div>
       <Pair key={key} pairKey={key} {...{ state, tree, play, playAll, playing, save, skip, setDraft, canSkip: open > 1 }} />

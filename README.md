@@ -73,4 +73,25 @@ Answers for pairs that disappear are kept, and come back into force if the same 
 
 - `<id>.json`: full state, autosaved, plus `summary` (groups with parent and members; pairs with descriptors) and a
   `sounds` map from the opaque sound ids to file paths. Reloading the page resumes from here.
-- `<id>.log.jsonl`: timestamped events (plays, moves, group creation/deletion, stage changes, answers, skips).
+- `<id>.log.jsonl`: timestamped events, one per line, described below.
+
+### Event log
+
+Every event has `t` (ms since 1970, participant's clock), `stage`, `type`, `run` (new for each page load) and `n` (counting
+up within a run). Before analysis, drop repeats of the same `run` and `n` (a batch is sent again if its reply is lost)
+and sort by `t`, then `n`: lines can be out of order.
+
+- **Actions:** `play`, `play-all`, `move-sound`, `create-group`, `move-group`, `resize-group`, `shrink-group`,
+  `delete-group`, `stage`, `describe`, `skip`.
+- **Playback:** `sound-start` (with the file's `duration` in ms), `sound-end` (`ms` played; `completed` is false if it was cut
+  off) and `sound-failed`. Use these, not `play`, for playback time and number of playbacks.
+- **`all-heard`:** every sound has been started at least once (also `allHeardAt` in the state).
+- **Attention:** `focus` (`focused`), `visibility` (`visible`), `idle` after 2 s without pointer, touch, wheel or keyboard
+  input (`since`: the last input) and `active` at the next input (`ms` since the last one, `by`: the kind of input).
+  Listening without moving the mouse is also `idle`; compare with playback.
+- **Session:** `session` when the page loads, `page-hide` when it is closed or left (this also ends an open `idle`),
+  `page-show` when the browser brings it back, `pause` and `resume` (`ms` paused).
+
+**Pausing.** The experimenter can pause with the pause button (next to "Show all" while sorting, in the top bar while
+describing) if the participant steps away. This stops the sound and covers the page until Resume is pressed, and lasts
+through a reload. Attention events are still logged during a pause; leave out everything between `pause` and `resume`.

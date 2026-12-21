@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { watchAttention } from './attention.js'
 import { createPlayer } from './audio.js'
+import { createLog } from './log.js'
 import { computeTree, summarize, syncElicitation } from './model.js'
 import { SortStage } from './sort.jsx'
 import { ElicitStage } from './elicit.jsx'
@@ -63,25 +65,45 @@ function Session({ pid }) {
   const [error, setError] = useState(null)
   const [saveStatus, setSaveStatus] = useState('saved')
   const [playing, setPlaying] = useState(null)
-  const player = useMemo(() => createPlayer(setPlaying), [])
-  const logBuf = useRef([])
+  const [logOk, setLogOk] = useState(true)
   const stateRef = useRef(null)
   stateRef.current = state
+  const soundsRef = useRef(null)
+  soundsRef.current = sounds
 
-  const log = useCallback((type, data = {}) => {
-    logBuf.current.push({ t: Date.now(), stage: stateRef.current?.stage, type, ...data })
-  }, [])
-
+  const logger = useMemo(
+    () => createLog(`api/log/${pid}`, { stage: () => stateRef.current?.stage, onStatus: setLogOk }),
+    [pid],
+  )
+  const { log } = logger
   const update = useCallback((fn) => setState((s) => ({ ...s, ...fn(s) })), [])
+
+  // A sound counts as heard once it has started.
+  const player = useMemo(() => createPlayer(setPlaying, (type, data) => {
+    log(type, data)
+    const s = stateRef.current
+    if (type !== 'sound-start' || !s || s.played.includes(data.sound)) return
+    const played = new Set([...s.played, data.sound])
+    const all = soundsRef.current.every((x) => played.has(x.id))
+    if (all) log('all-heard', { sounds: soundsRef.current.length })
+    update((s) => ({
+      played: s.played.includes(data.sound) ? s.played : [...s.played, data.sound],
+      ...(all ? { allHeardAt: Date.now() } : {}),
+    }))
+  }), [])
 
   useEffect(() => {
     fetch(`api/session/${pid}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`server said ${r.status}`))))
       .then(({ sounds, state }) => {
         setSounds(sounds)
-        setState(state ?? initialState(sounds))
+        const s = state ?? initialState(sounds)
+        setState(s)
         player.prefetch(sounds.map((s) => s.id))
-        log('session', { resumed: !!state, ua: navigator.userAgent })
+        log('session', {
+          stage: s.stage, resumed: !!state, paused: !!s.pausedAt, sounds: sounds.length,
+          visible: document.visibilityState === 'visible', focused: document.hasFocus(), ua: navigator.userAgent,
+        })
       })
       .catch((e) => setError(String(e.message ?? e)))
   }, [pid])
@@ -90,20 +112,14 @@ function Session({ pid }) {
     async (keepalive = false) => {
       const s = stateRef.current
       if (!s) return
-      const events = logBuf.current.splice(0)
       const summary = summarize(s, computeTree(s.dots, s.pens))
       const opts = { headers: { 'content-type': 'application/json' }, keepalive }
       try {
         setSaveStatus('saving')
         const r = await fetch(`api/session/${pid}`, { ...opts, method: 'PUT', body: JSON.stringify({ state: s, summary }) })
         if (!r.ok) throw new Error(r.status)
-        if (events.length) {
-          const l = await fetch(`api/log/${pid}`, { ...opts, method: 'POST', body: JSON.stringify(events) })
-          if (!l.ok) throw new Error(l.status)
-        }
         setSaveStatus('saved')
       } catch (e) {
-        logBuf.current.unshift(...events)
         setSaveStatus('error')
       }
     },
@@ -119,26 +135,26 @@ function Session({ pid }) {
 
   useEffect(() => () => player.stop(), [])
 
+  useEffect(() => logger.start(), [logger])
+
+  const loaded = !!state
   useEffect(() => {
-    const flush = () => save(true)
-    window.addEventListener('pagehide', flush)
-    return () => window.removeEventListener('pagehide', flush)
-  }, [save])
+    if (!loaded) return
+    return watchAttention(log, {
+      onClose: () => player.stop(),
+      onLeave: () => { logger.flushNow(); save(true) }, // the log first: the browser limits how much may be sent now
+    })
+  }, [loaded, logger, save])
 
   const tree = useMemo(() => state && computeTree(state.dots, state.pens), [state?.dots, state?.pens])
 
-  const markPlayed = useCallback(
-    (id) => update((s) => (s.played.includes(id) ? {} : { played: [...s.played, id] })),
-    [],
-  )
   const play = useCallback((id) => {
-    player.play(id)
-    markPlayed(id)
     log('play', { sound: id })
+    player.play(id)
   }, [])
   const playAll = useCallback((ids, group) => {
-    player.playAll(ids)
     log('play-all', { group, sounds: ids })
+    player.playAll(ids)
   }, [])
 
   if (error) return <div class="message">Could not load session: {error}</div>
@@ -161,17 +177,38 @@ function Session({ pid }) {
     log('stage', { to: 'done' })
   }
 
-  const common = { state, update, tree, sounds, play, playAll, stop: player.stop, playing, log }
+  // For the experimenter, when the participant steps away. Kept in the session, so
+  // a reload stays paused.
+  const pause = () => {
+    log('pause')
+    player.stop()
+    update(() => ({ pausedAt: Date.now() }))
+  }
+  const resume = () => {
+    log('resume', { ms: Date.now() - state.pausedAt })
+    update(() => ({ pausedAt: null }))
+  }
+  const paused = !!state.pausedAt && state.stage !== 'done'
+
+  const common = { state, update, tree, sounds, play, playAll, stop: player.stop, playing, log, pause }
 
   return (
     <div class="shell">
-      {saveStatus === 'error' && <div class="save-error">Not saved: check connection</div>}
-      {state.stage === 'sort' && <SortStage {...common} onContinue={toElicit} />}
-      {state.stage === 'elicit' && <ElicitStage {...common} onBack={toSort} onFinish={finish} />}
-      {state.stage === 'done' && (
-        <div class="message">
-          <h2>Thank you</h2>
-          <p>Your groups and descriptions have been saved. You can close this window.</p>
+      {(saveStatus === 'error' || !logOk) && <div class="save-error">Not saved: check connection</div>}
+      <div class="stage" inert={paused}>
+        {state.stage === 'sort' && <SortStage {...common} onContinue={toElicit} />}
+        {state.stage === 'elicit' && <ElicitStage {...common} onBack={toSort} onFinish={finish} />}
+        {state.stage === 'done' && (
+          <div class="message">
+            <h2>Thank you</h2>
+            <p>Your groups and descriptions have been saved. You can close this window.</p>
+          </div>
+        )}
+      </div>
+      {paused && (
+        <div class="paused" role="dialog" aria-label="Paused">
+          <h2>Paused</h2>
+          <button class="primary" onClick={resume}>Resume</button>
         </div>
       )}
     </div>

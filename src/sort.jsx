@@ -50,7 +50,7 @@ function zoomAt(v, sx, sy, f) {
   return { k, x: sx - ((sx - v.x) * k) / v.k, y: sy - ((sy - v.y) * k) / v.k }
 }
 
-export function SortStage({ state, update, tree, sounds, play, playing, log, onContinue }) {
+export function SortStage({ state, update, tree, sounds, play, playing, log, pause, onContinue }) {
   const svgRef = useRef()
   const ix = useRef(null) // the gesture in progress
   const pointers = useRef(new Map())
@@ -734,6 +734,11 @@ export function SortStage({ state, update, tree, sounds, play, playing, log, onC
       <button class="fab fit" onClick={fit} title="Show all" aria-label="Show all">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+        </svg>
+      </button>
+      <button class="fab pause" onClick={pause} title="Pause the session" aria-label="Pause">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+          <path d="M9 6v12M15 6v12" />
         </svg>
       </button>
       <button class={`primary continue ${issues.length ? '' : 'ready'}`} disabled={issues.length > 0} onClick={onContinue}>

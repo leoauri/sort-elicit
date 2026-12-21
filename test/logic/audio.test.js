@@ -140,3 +140,22 @@ test('a sound stopped while audio is still resuming never starts', async () => {
   assert.deepEqual(live(), [])
   assert.equal(shown, null)
 })
+
+test('what was played is reported, with whether it was cut off', async () => {
+  const seen = []
+  player = createPlayer(() => {}, (type, d) => seen.push([type, d.sound, d.completed]))
+  failDecode.add('c')
+  player.play('a')
+  await tick()
+  player.play('b')
+  await tick()
+  ctx.live[0].end()
+  await tick()
+  player.play('c')
+  await tick()
+  assert.deepEqual(seen, [
+    ['sound-start', 'a', undefined], ['sound-end', 'a', false],
+    ['sound-start', 'b', undefined], ['sound-end', 'b', true],
+    ['sound-failed', 'c', undefined],
+  ])
+})
