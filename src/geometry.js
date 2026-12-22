@@ -93,23 +93,35 @@ export const roundedEdgeDist = (x, y, r, rad) => Math.abs(roundedSdf(x, y, r, ra
 // The nearest point to (x, y) that a disc of radius `rd` can sit on without
 // crossing any outline: inside the rounded rectangles in `inside` and outside
 // those in `outside` (each {r, rad}). Inside a rectangle too small for the
-// disc, it is centred.
-export function clearOf(x, y, rd, inside, outside, iter = 4) {
+// disc, it is centred. The inside (containing pen) constraint is authoritative:
+// each round runs the outside pass first and the inside pass last, so where the
+// two conflict the point is left within its containing pen rather than pushed
+// out of it. The outside push is bounded by `rd`, so a point that an earlier
+// move has driven inside an outside pen is not catapulted through it. Iteration
+// runs until the point settles; the inside pass runs last so the returned point
+// always satisfies the innermost (containing) pen's constraint even when no
+// placement can satisfy both (matching the intent of keeping dots inside their
+// pens).
+export function clearOf(x, y, rd, inside, outside, iter = 16) {
+  const eps = 1e-6
   for (let i = 0; i < iter; i++) {
-    let moved = false
+    const px = x, py = y
+    for (const { r, rad } of outside) {
+      const s = roundedSdf(x, y, r, rad)
+      if (s.d < rd) {
+        const push = rd - Math.max(s.d, 0)
+        x += s.nx * push; y += s.ny * push
+      }
+    }
     for (const { r, rad } of inside) {
       const ix = Math.min(rd, (r.x1 - r.x0) / 2), iy = Math.min(rd, (r.y1 - r.y0) / 2)
       const inner = { x0: r.x0 + ix, y0: r.y0 + iy, x1: r.x1 - ix, y1: r.y1 - iy }
       let nx = Math.min(inner.x1, Math.max(inner.x0, x)), ny = Math.min(inner.y1, Math.max(inner.y0, y))
       const s = roundedSdf(nx, ny, inner, rad - Math.min(ix, iy))
       if (s.d > 0) { nx -= s.nx * s.d; ny -= s.ny * s.d }
-      if (nx !== x || ny !== y) { x = nx; y = ny; moved = true }
+      x = nx; y = ny
     }
-    for (const { r, rad } of outside) {
-      const s = roundedSdf(x, y, r, rad)
-      if (s.d < rd) { x += s.nx * (rd - s.d); y += s.ny * (rd - s.d); moved = true }
-    }
-    if (!moved) break
+    if (Math.hypot(x - px, y - py) < eps) return { x, y }
   }
   return { x, y }
 }
