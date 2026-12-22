@@ -86,10 +86,28 @@ export function resolve(pens, parent, { pad, gap, pinned, dirty, origin, maxIter
         }
         const m = pens[mover], b = pens[other]
         const cm = centre(m), cb = centre(b)
-        const dx = cm.x >= cb.x ? b.x1 + gap - m.x0 : b.x0 - gap - m.x1
-        const dy = cm.y >= cb.y ? b.y1 + gap - m.y0 : b.y0 - gap - m.y1
-        if (Math.abs(dx) <= Math.abs(dy)) moveTree(mover, dx, 0)
-        else moveTree(mover, 0, dy)
+        const dxPos = b.x1 + gap - m.x0, dxNeg = b.x0 - gap - m.x1
+        const dyPos = b.y1 + gap - m.y0, dyNeg = b.y0 - gap - m.y1
+        let dx = cm.x >= cb.x ? dxPos : dxNeg
+        let dy = cm.y >= cb.y ? dyPos : dyNeg
+        // The push direction is picked by centre alone, which can throw the
+        // mover at a pinned sibling: that pair pushes it straight back, and
+        // the loop oscillates to `maxIter`, so `place` refuses a drop that is
+        // actually doable. When the chosen direction would do that, use the
+        // opposite direction on the same axis (both clear the gap with `other`
+        // equally). Only pinned siblings are checked: others can be pushed
+        // aside by a later pair, and a pinned ancestor holds the mover by
+        // design rather than running into it.
+        const clear = (ddx, ddy) => !kids[p].some((s) =>
+          s !== mover && s !== other && pinned.has(s) &&
+          near(moveRect(m, ddx, ddy), pens[s], gap))
+        if (Math.abs(dx) <= Math.abs(dy)) {
+          if (!clear(dx, 0)) { const f = dx === dxPos ? dxNeg : dxPos; if (clear(f, 0)) dx = f }
+          moveTree(mover, dx, 0)
+        } else {
+          if (!clear(0, dy)) { const f = dy === dyPos ? dyNeg : dyPos; if (clear(0, f)) dy = f }
+          moveTree(mover, 0, dy)
+        }
         changed = true
       }
     }
